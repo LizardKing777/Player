@@ -113,6 +113,8 @@ add_library(${PROJECT_NAME} OBJECT
 	src/dynrpg_easyrpg.h
 	src/dynrpg_gameclock.cpp
 	src/dynrpg_gameclock.h
+	src/dynrpg_mode7.cpp
+	src/dynrpg_mode7.h
 	src/dynrpg_params.cpp
 	src/dynrpg_params.h
 	src/dynrpg_particle_v1.cpp

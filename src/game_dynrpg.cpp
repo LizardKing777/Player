@@ -39,6 +39,7 @@
 #include "dynrpg_easyrpg.h"
 #include "dynrpg_gameclock.h"
 #include "dynrpg_textplugin.h"
+#include "dynrpg_mode7.h"
 #include "dynrpg_particle_v1.h"
 #include "dynrpg_particle_v2.h"
 #include "dynrpg_params.h"
@@ -245,6 +246,7 @@ void Game_DynRpg::InitPlugins() {
 		AddPlugin<DynRpg::ParticleV1>(true);
 		AddPlugin<DynRpg::ParticleV2>(true);
 		AddPlugin<DynRpg::ParamsPlugin>(true);
+		AddPlugin<DynRpg::Mode7Plugin>(true);
 		AddPlugin<DynRpg::GameClockPlugin>();
 	}
 
