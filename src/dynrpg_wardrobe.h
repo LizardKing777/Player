@@ -24,13 +24,10 @@
 #include "game_dynrpg.h"
 #include "async_handler.h"
 #include <array>
-#include <memory>
 #include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
-
-class Game_Actor;
 
 namespace DynRpg {
 
@@ -57,6 +54,9 @@ public:
 		bool IsValid() const;
 	};
 
+	using PoseLayer = DynRpg::WardrobePoseLayer;
+	using PoseLayerList = std::vector<PoseLayer>;
+
 	static constexpr char dll_name[] = "DynWardrobe";
 	static constexpr int pose_width = 144;
 	static constexpr int pose_height = 48;
@@ -69,8 +69,7 @@ public:
 	void OnLoadGame() override;
 	void OnFrame(Scene::SceneType scene) override;
 	bool Invoke(std::string_view func, dyn_arg_list args, bool& do_yield, Game_Interpreter* interpreter) override;
-
-	BitmapRef GetActorPoseBitmap(int actor_id, int pose_index) const;
+	const PoseLayerList* GetActorPoseLayers(int actor_id, int pose_index) const override;
 
 private:
 	void RequestCsv();
@@ -78,11 +77,11 @@ private:
 	void ParseCsv();
 	bool UpdateActors(bool allow_async_yield);
 	void BuildActorPoses();
-	void DrawAnim2(int anim2_id, std::array<BitmapRef, num_actor_poses>& dst_poses);
+	void AppendAnim2Layers(int anim2_id, bool is_base, std::array<PoseLayerList, num_actor_poses>& dst_poses);
 	void RefreshBattleSprites();
 
 	std::set<Associator> wardrobe;
-	std::unordered_map<int, std::array<BitmapRef, num_actor_poses>> actor_poses;
+	std::unordered_map<int, std::array<PoseLayerList, num_actor_poses>> actor_poses;
 	std::vector<FileRequestBinding> asset_requests;
 	FileRequestBinding csv_request;
 	bool csv_loaded = false;

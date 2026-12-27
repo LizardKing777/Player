@@ -15,7 +15,8 @@
  * along with EasyRPG Player. If not, see <http://www.gnu.org/licenses/>.
  */
 
- // Port of DynWardrobe by Bernard J. Badger (Aubrey the Bard)
+// Port of DynWardrobe by Bernard J. Badger (Aubrey the Bard)
+// Extended to support AnimType_battle (Battle Animation) layers in EasyRPG
 
 // Headers
 #include "dynrpg_wardrobe.h"
@@ -174,7 +175,6 @@ void DynRpg::WardrobePlugin::ParseCsv() {
 	}
 
 	std::string line;
-	// Skip header row
 	if (!Utils::ReadLine(is, line)) {
 		return;
 	}
@@ -240,7 +240,8 @@ bool DynRpg::WardrobePlugin::UpdateActors(bool allow_async_yield) {
 		ParseCsv();
 	}
 
-	if (!Main_Data::game_party) {
+	if (wardrobe.empty() || !Main_Data::game_party) {
+		actor_poses.clear();
 		return true;
 	}
 
@@ -316,35 +317,30 @@ void DynRpg::WardrobePlugin::BuildActorPoses() {
 
 	for (const Game_Actor* actor : Main_Data::game_party->GetActors()) {
 		auto& poses = actor_poses[actor->GetId()];
-		for (auto& bmp : poses) {
-			bmp = Bitmap::Create(pose_width, pose_height, true);
-			bmp->Clear();
-		}
-
 		const int base_anim2_id = actor->GetBattleAnimationId();
 		bool base_drawn = false;
 
 		for (const auto& assoc : wardrobe) {
 			if (!base_drawn && assoc.drawing_layer >= 0) {
-				DrawAnim2(base_anim2_id, poses);
+				AppendAnim2Layers(base_anim2_id, true, poses);
 				base_drawn = true;
 			}
 
 			if (assoc.actor_anim2_ids.count(base_anim2_id)) {
 				const int equipped_id = GetEquippedItemId(*actor, assoc.equip_slot);
 				if (assoc.item_ids.count(equipped_id)) {
-					DrawAnim2(assoc.item_anim2_id, poses);
+					AppendAnim2Layers(assoc.item_anim2_id, false, poses);
 				}
 			}
 		}
 
 		if (!base_drawn) {
-			DrawAnim2(base_anim2_id, poses);
+			AppendAnim2Layers(base_anim2_id, true, poses);
 		}
 	}
 }
 
-void DynRpg::WardrobePlugin::DrawAnim2(int anim2_id, std::array<BitmapRef, num_actor_poses>& dst_poses) {
+void DynRpg::WardrobePlugin::AppendAnim2Layers(int anim2_id, bool is_base, std::array<PoseLayerList, num_actor_poses>& dst_poses) {
 	const auto* anim = lcf::ReaderUtil::GetElement(lcf::Data::battleranimations, anim2_id);
 	if (!anim) {
 		return;
@@ -355,7 +351,19 @@ void DynRpg::WardrobePlugin::DrawAnim2(int anim2_id, std::array<BitmapRef, num_a
 
 	for (int p = 0; p < num_actor_poses && p < static_cast<int>(anim->poses.size()); ++p) {
 		const auto& pose = anim->poses[p];
-		if (pose.animation_type == lcf::rpg::BattlerAnimationPose::AnimType_battle || pose.battler_name.empty()) {
+		auto& layers = dst_poses[p];
+
+		if (pose.animation_type == lcf::rpg::BattlerAnimationPose::AnimType_battle) {
+			if (is_base || pose.battle_animation_id > 0) {
+				PoseLayer layer;
+				layer.battle_animation_id = pose.battle_animation_id;
+				layer.is_base = is_base;
+				layers.push_back(std::move(layer));
+			}
+			continue;
+		}
+
+		if (pose.battler_name.empty()) {
 			continue;
 		}
 
@@ -365,8 +373,16 @@ void DynRpg::WardrobePlugin::DrawAnim2(int anim2_id, std::array<BitmapRef, num_a
 		}
 
 		if (src_bitmap) {
+			// Merge consecutive BattleCharSet layers into a single 144x48 bitmap
+			if (layers.empty() || !layers.back().charset) {
+				PoseLayer layer;
+				layer.charset = Bitmap::Create(pose_width, pose_height, true);
+				layer.charset->Clear();
+				layers.push_back(std::move(layer));
+			}
+
 			Rect src_rect(0, pose.battler_index * pose_height, pose_width, pose_height);
-			dst_poses[p]->Blit(0, 0, *src_bitmap, src_rect, Opacity::Opaque());
+			layers.back().charset->Blit(0, 0, *src_bitmap, src_rect, Opacity::Opaque());
 		}
 	}
 }
@@ -382,13 +398,13 @@ void DynRpg::WardrobePlugin::RefreshBattleSprites() {
 	}
 }
 
-BitmapRef DynRpg::WardrobePlugin::GetActorPoseBitmap(int actor_id, int pose_index) const {
+const DynRpg::WardrobePlugin::PoseLayerList* DynRpg::WardrobePlugin::GetActorPoseLayers(int actor_id, int pose_index) const {
 	if (pose_index < 0 || pose_index >= num_actor_poses) {
-		return {};
+		return nullptr;
 	}
 	auto it = actor_poses.find(actor_id);
-	if (it == actor_poses.end()) {
-		return {};
+	if (it == actor_poses.end() || it->second[pose_index].empty()) {
+		return nullptr;
 	}
-	return it->second[pose_index];
+	return &it->second[pose_index];
 }

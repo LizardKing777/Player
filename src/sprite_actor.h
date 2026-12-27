@@ -71,8 +71,6 @@ public:
 	void SetAnimationState(int state, LoopState loop = LoopState_LoopAnimation, int animation_id = 0);
 	void SetAnimationLoop(LoopState loop);
 
-	void RefreshWardrobe();
-
 	/**
 	 * Updates the current animation state of the actor depending on his state.
 	 */
@@ -99,6 +97,8 @@ public:
 
 	void ResetZ() final;
 
+	void RefreshWardrobe();
+
 	void SetNormalAttacking(bool nnormal_attacking);
 
 	void SetAfterimageAmount(unsigned amount);
@@ -123,7 +123,17 @@ protected:
 
 	bool do_not_draw = false;
 	bool normal_attacking = false;
+	struct WardrobeRenderLayer {
+		std::unique_ptr<Sprite> charset_sprite;
+		std::unique_ptr<BattleAnimation> battle_anim;
+		bool is_base = false;
+	};
+
+	std::vector<WardrobeRenderLayer> wardrobe_layers;
 	bool using_wardrobe_pose = false;
+	bool wardrobe_has_charset = false;
+	bool wardrobe_has_base_anim = false;
+	bool ApplyWardrobeLayers(int animation_id, bool preserve_cycle);
 
 	std::vector<Point> images;
 	int afterimage_fade = -1;

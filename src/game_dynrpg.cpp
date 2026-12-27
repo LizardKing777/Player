@@ -311,18 +311,18 @@ int Game_DynRpg::GetBattleSpeed() {
 	return 100;
 }
 
-BitmapRef Game_DynRpg::GetActorPoseBitmap(int actor_id, int pose_index) {
+const std::vector<DynRpg::WardrobePoseLayer>* Game_DynRpg::GetActorPoseLayers(int actor_id, int pose_index) {
 	if (!Player::IsPatchDynRpg()) {
-		return {};
+		return nullptr;
 	}
 	InitPlugins();
 	PluginCall call;
 	for (auto& plugin : plugins) {
-		if (auto bmp = plugin->GetActorPoseBitmap(actor_id, pose_index)) {
-			return bmp;
+		if (const auto* layers = plugin->GetActorPoseLayers(actor_id, pose_index)) {
+			return layers;
 		}
 	}
-	return {};
+	return nullptr;
 }
 
 void Game_DynRpg::OnFrame(Scene::SceneType scene) {

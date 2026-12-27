@@ -49,6 +49,12 @@ using dynfunc = bool(*)(dyn_arg_list);
 namespace DynRpg {
 	class EasyRpgPlugin;
 
+	struct WardrobePoseLayer {
+		BitmapRef charset;
+		int battle_animation_id = 0;
+		bool is_base = false;
+	};
+
 	std::string ParseVarArg(std::string_view func_name, dyn_arg_list args, int index, bool& parse_okay);
 	std::string ParseCommand(std::string command, std::vector<std::string>& params);
 
@@ -236,7 +242,7 @@ public:
 	 */
 	void OnSystemBackgroundDrawn(Bitmap& dst);
 
-	BitmapRef GetActorPoseBitmap(int actor_id, int pose_index);
+	const std::vector<DynRpg::WardrobePoseLayer>* GetActorPoseLayers(int actor_id, int pose_index);
 
 	/**
 	 * DynRPG onEventCommand: called before each event command is executed.
@@ -332,10 +338,10 @@ public:
 	virtual void OnFrame(Scene::SceneType) {}
 	/** See Game_DynRpg::OnSystemBackgroundDrawn */
 	virtual void OnSystemBackgroundDrawn(Bitmap&) {}
-	virtual BitmapRef GetActorPoseBitmap(int actor_id, int pose_index) const {
+	virtual const std::vector<DynRpg::WardrobePoseLayer>* GetActorPoseLayers(int actor_id, int pose_index) const {
 		(void)actor_id;
 		(void)pose_index;
-		return {};
+		return nullptr;
 	}
 protected:
 	Game_DynRpg& instance;

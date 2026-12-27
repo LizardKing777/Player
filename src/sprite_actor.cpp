@@ -32,6 +32,25 @@
 #include "game_battle.h"
 #include "game_dynrpg.h"
 
+namespace {
+	class WardrobeCharsetSprite : public Sprite_Battler {
+	public:
+		WardrobeCharsetSprite(Game_Actor* actor, FixedFacing ff)
+			: Sprite_Battler(actor, actor->GetId()) {
+			fixed_facing = ff;
+			SetVisible(false);
+			SetOx(24);
+			SetOy(24);
+		}
+
+		void DrawSubSprite(Bitmap& dst) {
+			SetFlipX(GetBattler()->IsDirectionFlipped());
+			SetFixedFlipX();
+			Sprite_Battler::Draw(dst);
+		}
+	};
+}
+
 Sprite_Actor::Sprite_Actor(Game_Actor* actor)
 	: Sprite_Battler(actor, actor->GetId())
 {
@@ -64,6 +83,75 @@ void Sprite_Actor::Update() {
 		// Animations for allies
 		if (Player::IsRPG2k3()) {
 			UpdatePosition();
+			if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
+				BattleAnimation* driver_anim = nullptr;
+				for (auto& rl : wardrobe_layers) {
+					if (rl.battle_anim) {
+						rl.battle_anim->SetInvert(battler->IsSpriteDirectionFlipped());
+						rl.battle_anim->Update();
+						if (rl.is_base) {
+							driver_anim = rl.battle_anim.get();
+						} else if (!wardrobe_has_base_anim && (!driver_anim || rl.battle_anim->GetFrames() > driver_anim->GetFrames())) {
+							driver_anim = rl.battle_anim.get();
+						}
+					}
+				}
+
+				if (wardrobe_has_charset) {
+					static const int frames[] = {0, 1, 2, 1, 0};
+					int frame = (battler->IsDefending() ? 0 : (normal_attacking ? std::min(2, cycle / 10) : frames[std::min(4, cycle / 10)]));
+					if (battler->IsDirectionFlipped()) {
+						frame = 2 - frame;
+					}
+					for (auto& rl : wardrobe_layers) {
+						if (rl.charset_sprite) {
+							rl.charset_sprite->SetSrcRect(Rect(frame * 48, 0, 48, 48));
+						}
+					}
+				}
+
+				for (auto& rl : wardrobe_layers) {
+					if (rl.battle_anim && rl.battle_anim->IsDone()) {
+						if (!wardrobe_has_charset && rl.battle_anim.get() == driver_anim) {
+							if (loop_state == LoopState_DefaultAnimationAfterFinish) {
+								DoIdleAnimation();
+								return;
+							} else if (loop_state == LoopState_LoopAnimation) {
+								rl.battle_anim->SetFrame(0);
+							} else if (loop_state == LoopState_WaitAfterFinish) {
+								if (rl.battle_anim->GetFrames() > 0) {
+									rl.battle_anim->SetFrame(rl.battle_anim->GetFrames() - 1);
+								}
+								idling = true;
+							}
+						} else if (loop_state == LoopState_LoopAnimation) {
+							rl.battle_anim->SetFrame(0);
+						} else if (rl.battle_anim->GetFrames() > 0) {
+							rl.battle_anim->SetFrame(rl.battle_anim->GetFrames() - 1);
+						}
+					}
+				}
+
+				if (wardrobe_has_charset) {
+					if (cycle == ((idling || normal_attacking || anim_state == AnimationState_WalkingLeft || anim_state == AnimationState_WalkingRight || anim_state == AnimationState_Victory) ? 40 : 30)) {
+						switch (loop_state) {
+							case LoopState_DefaultAnimationAfterFinish:
+								DoIdleAnimation();
+								break;
+							case LoopState_WaitAfterFinish:
+								--cycle;
+								idling = true;
+								break;
+							case LoopState_LoopAnimation:
+								cycle = 0;
+								break;
+							default:
+								assert(false && "Bad loop state");
+						}
+					}
+				}
+				return;
+			}
 
 			if (animation) {
 				// Is a battle animation
@@ -108,11 +196,7 @@ void Sprite_Actor::Update() {
 				return;
 			}
 
-			if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
-				SetSrcRect(Rect(frame * 48, 0, 48, 48));
-			} else {
-				SetSrcRect(Rect(frame * 48, ext->battler_index * 48, 48, 48));
-			}
+			SetSrcRect(Rect(frame * 48, ext->battler_index * 48, 48, 48));
 
 			if (cycle == ((idling || normal_attacking || anim_state == AnimationState_WalkingLeft || anim_state == AnimationState_WalkingRight || anim_state == AnimationState_Victory) ? 40 : 30)) {
 				switch (loop_state) {
@@ -149,6 +233,16 @@ void Sprite_Actor::SetAnimationState(int state, LoopState loop, int animation_id
 
 	idling = false;
 
+
+	wardrobe_layers.clear();
+	using_wardrobe_pose = false;
+	wardrobe_has_charset = false;
+	wardrobe_has_base_anim = false;
+
+	if (Player::IsPatchDynRpg() && ApplyWardrobeLayers(animation_id, false)) {
+		return;
+	}
+
 	auto* battler = GetBattler();
 
 	if (battler->GetBattleAnimationId() > 0) {
@@ -184,18 +278,6 @@ void Sprite_Actor::SetAnimationState(int state, LoopState loop, int animation_id
 			animation->SetInvert(battler->IsDirectionFlipped());
 		}
 		else {
-			using_wardrobe_pose = false;
-			if (Player::IsPatchDynRpg() && Main_Data::game_dynrpg) {
-				if (auto wardrobe_bmp = Main_Data::game_dynrpg->GetActorPoseBitmap(battler->GetId(), anim_state - 1)) {
-					do_not_draw = false;
-					animation.reset();
-					request_id = {};
-					using_wardrobe_pose = true;
-					SetBitmap(wardrobe_bmp);
-					SetSrcRect(Rect(0, 0, 48, 48));
-					return;
-				}
-			}
 			do_not_draw = sprite_file.empty();
 			animation.reset();
 			if (!sprite_file.empty()) {
@@ -223,6 +305,16 @@ bool Sprite_Actor::IsIdling() {
 }
 
 int Sprite_Actor::GetWidth() const {
+	if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
+		if (wardrobe_has_charset) {
+			return 48;
+		}
+		for (const auto& rl : wardrobe_layers) {
+			if (rl.battle_anim) {
+				return rl.battle_anim->GetAnimationCellWidth() / 2;
+			}
+		}
+	}
 	if (animation) {
 		return animation->GetAnimationCellWidth() / 2;
 	}
@@ -230,6 +322,16 @@ int Sprite_Actor::GetWidth() const {
 }
 
 int Sprite_Actor::GetHeight() const {
+	if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
+		if (wardrobe_has_charset) {
+			return 48;
+		}
+		for (const auto& rl : wardrobe_layers) {
+			if (rl.battle_anim) {
+				return rl.battle_anim->GetAnimationCellHeight() / 2;
+			}
+		}
+	}
 	if (animation) {
 		return animation->GetAnimationCellHeight() / 2;
 	}
@@ -293,6 +395,30 @@ void Sprite_Actor::Draw(Bitmap& dst) {
 		return;
 	}
 
+	if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
+		const Tone screen_tone = Main_Data::game_screen->GetTone();
+		const Color flash_color = battler->GetFlashColor();
+
+		for (auto& rl : wardrobe_layers) {
+			if (rl.battle_anim) {
+				rl.battle_anim->Draw(dst);
+			} else if (rl.charset_sprite) {
+				rl.charset_sprite->SetTone(screen_tone);
+				rl.charset_sprite->SetFlashEffect(flash_color);
+				int steps = static_cast<int>(256 / images.size());
+				int opacity = steps;
+				for (auto it = images.crbegin(); it != images.crend(); ++it) {
+					rl.charset_sprite->SetX(it->x);
+					rl.charset_sprite->SetY(it->y);
+					rl.charset_sprite->SetOpacity(std::min(opacity, 255));
+					static_cast<WardrobeCharsetSprite*>(rl.charset_sprite.get())->DrawSubSprite(dst);
+					opacity += steps;
+				}
+			}
+		}
+		return;
+	}
+
 	SetTone(Main_Data::game_screen->GetTone());
 	SetFlashEffect(battler->GetFlashColor());
 
@@ -328,6 +454,11 @@ void Sprite_Actor::ResetZ() {
 	if (animation) {
 		animation->SetZ(GetZ());
 	}
+	for (auto& rl : wardrobe_layers) {
+		if (rl.battle_anim) {
+			rl.battle_anim->SetZ(GetZ());
+		}
+	}
 }
 
 void Sprite_Actor::SetNormalAttacking(bool nnormal_attacking) {
@@ -345,45 +476,77 @@ void Sprite_Actor::DoAfterimageFade() {
 	}
 }
 
+bool Sprite_Actor::ApplyWardrobeLayers(int animation_id, bool preserve_cycle) {
+	if (!Player::IsPatchDynRpg() || !Main_Data::game_dynrpg || anim_state <= 0) {
+		return false;
+	}
+
+	auto* battler = GetBattler();
+	const auto* layers = Main_Data::game_dynrpg->GetActorPoseLayers(battler->GetId(), anim_state - 1);
+	if (!layers || layers->empty()) {
+		return false;
+	}
+
+	wardrobe_layers.clear();
+	wardrobe_has_charset = false;
+	wardrobe_has_base_anim = false;
+
+	for (const auto& layer : *layers) {
+		WardrobeRenderLayer rl;
+		rl.is_base = layer.is_base;
+
+		if (layer.charset) {
+			rl.charset_sprite = std::make_unique<WardrobeCharsetSprite>(battler, fixed_facing);
+			rl.charset_sprite->SetBitmap(layer.charset);
+			rl.charset_sprite->SetSrcRect(Rect(0, 0, 48, 48));
+			wardrobe_has_charset = true;
+		} else {
+			int resolved_id = (layer.is_base && animation_id != 0) ? animation_id : layer.battle_animation_id;
+			auto* battle_anim = lcf::ReaderUtil::GetElement(lcf::Data::animations, resolved_id);
+			if (!battle_anim) {
+				if (resolved_id != 0) {
+					Output::Warning("Invalid battle animation ID {}", resolved_id);
+				}
+				continue;
+			}
+			rl.battle_anim = std::make_unique<BattleAnimationBattler>(*battle_anim, std::vector<Game_Battler*>{ battler });
+			rl.battle_anim->SetVisible(false);
+			rl.battle_anim->SetZ(GetZ());
+			rl.battle_anim->SetInvert(battler->IsDirectionFlipped());
+			if (layer.is_base) {
+				wardrobe_has_base_anim = true;
+			}
+		}
+
+		wardrobe_layers.push_back(std::move(rl));
+	}
+
+	if (wardrobe_layers.empty()) {
+		return false;
+	}
+
+	do_not_draw = false;
+	request_id = {};
+	animation.reset();
+	SetBitmap(BitmapRef());
+	using_wardrobe_pose = true;
+
+	if (!preserve_cycle) {
+		cycle = 0;
+	}
+	return true;
+}
+
 void Sprite_Actor::RefreshWardrobe() {
 	if (!Player::IsPatchDynRpg() || anim_state <= 0) {
 		return;
 	}
 
-	auto* battler = GetBattler();
-	if (battler->GetBattleAnimationId() <= 0) {
-		return;
-	}
-
-	const lcf::rpg::BattlerAnimation* anim = lcf::ReaderUtil::GetElement(lcf::Data::battleranimations, battler->GetBattleAnimationId());
-	if (!anim) {
-		return;
-	}
-
-	const auto* ext = lcf::ReaderUtil::GetElement(anim->poses, anim_state);
-	if (!ext || ext->animation_type == lcf::rpg::BattlerAnimationPose::AnimType_battle) {
-		return;
-	}
-
-	if (Main_Data::game_dynrpg) {
-		if (auto wardrobe_bmp = Main_Data::game_dynrpg->GetActorPoseBitmap(battler->GetId(), anim_state - 1)) {
-			do_not_draw = false;
-			request_id = {};
-			using_wardrobe_pose = true;
-			SetBitmap(wardrobe_bmp);
-
-			static const int frames[] = {0, 1, 2, 1, 0};
-			int frame = (battler->IsDefending() ? 0 : (normal_attacking ? std::min(2, cycle / 10) : frames[std::min(4, cycle / 10)]));
-			if (battler->IsDirectionFlipped()) {
-				frame = 2 - frame;
-			}
-			SetSrcRect(Rect(frame * 48, 0, 48, 48));
-			return;
-		}
-	}
-
-	if (using_wardrobe_pose) {
+	if (!ApplyWardrobeLayers(0, true) && using_wardrobe_pose) {
+		wardrobe_layers.clear();
 		using_wardrobe_pose = false;
+		wardrobe_has_charset = false;
+		wardrobe_has_base_anim = false;
 		SetAnimationState(anim_state, loop_state);
 	}
 }
