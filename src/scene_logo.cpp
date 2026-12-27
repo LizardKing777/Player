@@ -256,6 +256,7 @@ void Scene_Logo::OnIndexReady(FileRequestResult*) {
 		INI_NAME,
 		EASYRPG_INI_NAME, // EasyRPG specific configuration
 		"DynRPG.ini", // DynRPG plugin settings
+		"DynPlugins/DynWardrobe.csv"
 		"Font/ExFont", // Custom ExFont
 		"Font/Font", // Custom Gothic Font
 		"Font/Font2", // Custom Mincho Font

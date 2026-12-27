@@ -42,6 +42,7 @@
 #include "dynrpg_particle_v1.h"
 #include "dynrpg_particle_v2.h"
 #include "dynrpg_params.h"
+#include "dynrpg_wardrobe.h"
 
 
 enum DynRpg_ParseMode {
@@ -245,6 +246,7 @@ void Game_DynRpg::InitPlugins() {
 		AddPlugin<DynRpg::ParticleV1>(true);
 		AddPlugin<DynRpg::ParticleV2>(true);
 		AddPlugin<DynRpg::ParamsPlugin>(true);
+		AddPlugin<DynRpg::WardrobePlugin>();
 		AddPlugin<DynRpg::GameClockPlugin>();
 	}
 
@@ -307,6 +309,20 @@ int Game_DynRpg::GetBattleSpeed() {
 		}
 	}
 	return 100;
+}
+
+BitmapRef Game_DynRpg::GetActorPoseBitmap(int actor_id, int pose_index) {
+	if (!Player::IsPatchDynRpg()) {
+		return {};
+	}
+	InitPlugins();
+	PluginCall call;
+	for (auto& plugin : plugins) {
+		if (auto bmp = plugin->GetActorPoseBitmap(actor_id, pose_index)) {
+			return bmp;
+		}
+	}
+	return {};
 }
 
 void Game_DynRpg::OnFrame(Scene::SceneType scene) {

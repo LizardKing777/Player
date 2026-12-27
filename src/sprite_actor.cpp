@@ -30,6 +30,7 @@
 #include "output.h"
 #include "feature.h"
 #include "game_battle.h"
+#include "game_dynrpg.h"
 
 Sprite_Actor::Sprite_Actor(Game_Actor* actor)
 	: Sprite_Battler(actor, actor->GetId())
@@ -107,7 +108,11 @@ void Sprite_Actor::Update() {
 				return;
 			}
 
-			SetSrcRect(Rect(frame * 48, ext->battler_index * 48, 48, 48));
+			if (Player::IsPatchDynRpg() && using_wardrobe_pose) {
+				SetSrcRect(Rect(frame * 48, 0, 48, 48));
+			} else {
+				SetSrcRect(Rect(frame * 48, ext->battler_index * 48, 48, 48));
+			}
 
 			if (cycle == ((idling || normal_attacking || anim_state == AnimationState_WalkingLeft || anim_state == AnimationState_WalkingRight || anim_state == AnimationState_Victory) ? 40 : 30)) {
 				switch (loop_state) {
@@ -162,6 +167,7 @@ void Sprite_Actor::SetAnimationState(int state, LoopState loop, int animation_id
 		std::string_view sprite_file = ext->battler_name;
 
 		if (ext->animation_type == lcf::rpg::BattlerAnimationPose::AnimType_battle) {
+			using_wardrobe_pose = false;
 			do_not_draw = false;
 			SetBitmap(BitmapRef());
 			if (animation_id == 0) {
@@ -178,6 +184,18 @@ void Sprite_Actor::SetAnimationState(int state, LoopState loop, int animation_id
 			animation->SetInvert(battler->IsDirectionFlipped());
 		}
 		else {
+			using_wardrobe_pose = false;
+			if (Player::IsPatchDynRpg() && Main_Data::game_dynrpg) {
+				if (auto wardrobe_bmp = Main_Data::game_dynrpg->GetActorPoseBitmap(battler->GetId(), anim_state - 1)) {
+					do_not_draw = false;
+					animation.reset();
+					request_id = {};
+					using_wardrobe_pose = true;
+					SetBitmap(wardrobe_bmp);
+					SetSrcRect(Rect(0, 0, 48, 48));
+					return;
+				}
+			}
 			do_not_draw = sprite_file.empty();
 			animation.reset();
 			if (!sprite_file.empty()) {
@@ -324,5 +342,48 @@ void Sprite_Actor::SetAfterimageAmount(unsigned amount) {
 void Sprite_Actor::DoAfterimageFade() {
 	if (images.size() > 1) {
 		afterimage_fade = 0;
+	}
+}
+
+void Sprite_Actor::RefreshWardrobe() {
+	if (!Player::IsPatchDynRpg() || anim_state <= 0) {
+		return;
+	}
+
+	auto* battler = GetBattler();
+	if (battler->GetBattleAnimationId() <= 0) {
+		return;
+	}
+
+	const lcf::rpg::BattlerAnimation* anim = lcf::ReaderUtil::GetElement(lcf::Data::battleranimations, battler->GetBattleAnimationId());
+	if (!anim) {
+		return;
+	}
+
+	const auto* ext = lcf::ReaderUtil::GetElement(anim->poses, anim_state);
+	if (!ext || ext->animation_type == lcf::rpg::BattlerAnimationPose::AnimType_battle) {
+		return;
+	}
+
+	if (Main_Data::game_dynrpg) {
+		if (auto wardrobe_bmp = Main_Data::game_dynrpg->GetActorPoseBitmap(battler->GetId(), anim_state - 1)) {
+			do_not_draw = false;
+			request_id = {};
+			using_wardrobe_pose = true;
+			SetBitmap(wardrobe_bmp);
+
+			static const int frames[] = {0, 1, 2, 1, 0};
+			int frame = (battler->IsDefending() ? 0 : (normal_attacking ? std::min(2, cycle / 10) : frames[std::min(4, cycle / 10)]));
+			if (battler->IsDirectionFlipped()) {
+				frame = 2 - frame;
+			}
+			SetSrcRect(Rect(frame * 48, 0, 48, 48));
+			return;
+		}
+	}
+
+	if (using_wardrobe_pose) {
+		using_wardrobe_pose = false;
+		SetAnimationState(anim_state, loop_state);
 	}
 }

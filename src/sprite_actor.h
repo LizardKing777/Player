@@ -71,6 +71,8 @@ public:
 	void SetAnimationState(int state, LoopState loop = LoopState_LoopAnimation, int animation_id = 0);
 	void SetAnimationLoop(LoopState loop);
 
+	void RefreshWardrobe();
+
 	/**
 	 * Updates the current animation state of the actor depending on his state.
 	 */
@@ -121,6 +123,7 @@ protected:
 
 	bool do_not_draw = false;
 	bool normal_attacking = false;
+	bool using_wardrobe_pose = false;
 
 	std::vector<Point> images;
 	int afterimage_fade = -1;

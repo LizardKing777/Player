@@ -26,6 +26,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include "bitmap.h"
 #include "output.h"
 #include "scene.h"
 #include "utils.h"
@@ -235,6 +236,8 @@ public:
 	 */
 	void OnSystemBackgroundDrawn(Bitmap& dst);
 
+	BitmapRef GetActorPoseBitmap(int actor_id, int pose_index);
+
 	/**
 	 * DynRPG onEventCommand: called before each event command is executed.
 	 * Plugins (e.g. DynParams) may rewrite the command, like DynRPG plugins
@@ -329,7 +332,11 @@ public:
 	virtual void OnFrame(Scene::SceneType) {}
 	/** See Game_DynRpg::OnSystemBackgroundDrawn */
 	virtual void OnSystemBackgroundDrawn(Bitmap&) {}
-
+	virtual BitmapRef GetActorPoseBitmap(int actor_id, int pose_index) const {
+		(void)actor_id;
+		(void)pose_index;
+		return {};
+	}
 protected:
 	Game_DynRpg& instance;
 
