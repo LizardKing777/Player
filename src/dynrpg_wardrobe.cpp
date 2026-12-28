@@ -17,7 +17,8 @@
 
 // Port of DynWardrobe by Bernard J. Badger (Aubrey the Bard)
 // Extended for EasyRPG with AnimType_battle layers, JSON/XML support,
-// equipment-free layers, conditions, custom config paths, and runtime commands.
+// equipment-free layers, conditions, custom config paths, runtime commands,
+// map CharSet layering (Player, Vehicles, Events), and FaceSet layering.
 
 // Headers
 #include "dynrpg_wardrobe.h"
@@ -26,14 +27,22 @@
 #include "cache.h"
 #include "filefinder.h"
 #include "game_actor.h"
+#include "game_actors.h"
 #include "game_battle.h"
+#include "game_character.h"
+#include "game_event.h"
 #include "game_interpreter_shared.h"
+#include "game_map.h"
 #include "game_party.h"
+#include "game_player.h"
 #include "game_switches.h"
 #include "game_variables.h"
+#include "game_vehicle.h"
 #include "main_data.h"
 #include "output.h"
+#include "scene.h"
 #include "sprite_actor.h"
+#include "sprite_character.h"
 #include "string_view.h"
 #include "utils.h"
 
@@ -48,6 +57,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <functional>
 #include <tuple>
 
 namespace {
@@ -57,7 +67,6 @@ namespace {
 		ITEM_ANIM2_CSV_INDEX = 4,
 		DRAWING_LAYER_CSV_INDEX = 5,
 		ACTOR_ANIM2_CSV_INDEX = 7,
-		// Optional extended CSV columns
 		RULE_ID_CSV_INDEX = 8,
 		ACTOR_IDS_CSV_INDEX = 9,
 		SWITCH_ID_CSV_INDEX = 10,
@@ -71,6 +80,52 @@ namespace {
 		SP_MAX_CSV_INDEX = 18,
 		DEFENDING_CSV_INDEX = 19,
 		ROW_CSV_INDEX = 20
+	};
+
+	enum CharsetCSVIndex {
+		CS_TARGET_IDS_INDEX = 0,
+		CS_BASE_CHARSETS_INDEX = 1,
+		CS_EQUIP_SLOT_INDEX = 2,
+		CS_ITEM_IDS_INDEX = 3,
+		CS_LAYER_CHARSET_INDEX = 4,
+		CS_LAYER_INDEX_INDEX = 5,
+		CS_DRAWING_LAYERS_INDEX = 6,
+		CS_FOLDER_INDEX = 7,
+		CS_MAP_IDS_INDEX = 8,
+		CS_RULE_ID_INDEX = 9,
+		CS_ACTOR_IDS_INDEX = 10,
+		CS_SWITCH_ID_INDEX = 11,
+		CS_VAR_ID_INDEX = 12,
+		CS_VAR_OP_INDEX = 13,
+		CS_VAR_VAL_INDEX = 14,
+		CS_STATE_ID_INDEX = 15,
+		CS_HP_MIN_INDEX = 16,
+		CS_HP_MAX_INDEX = 17,
+		CS_SP_MIN_INDEX = 18,
+		CS_SP_MAX_INDEX = 19
+	};
+
+	enum FaceCSVIndex {
+		FC_BASE_FACES_INDEX = 0,
+		FC_EQUIP_SLOT_INDEX = 1,
+		FC_ITEM_IDS_INDEX = 2,
+		FC_LAYER_FACESET_INDEX = 3,
+		FC_LAYER_INDEX_INDEX = 4,
+		FC_DRAWING_LAYER_INDEX = 5,
+		FC_IGNORE_FLIP_INDEX = 6,
+		FC_FOLDER_INDEX = 7,
+		FC_CONTEXT_INDEX = 8,
+		FC_RULE_ID_INDEX = 9,
+		FC_ACTOR_IDS_INDEX = 10,
+		FC_SWITCH_ID_INDEX = 11,
+		FC_VAR_ID_INDEX = 12,
+		FC_VAR_OP_INDEX = 13,
+		FC_VAR_VAL_INDEX = 14,
+		FC_STATE_ID_INDEX = 15,
+		FC_HP_MIN_INDEX = 16,
+		FC_HP_MAX_INDEX = 17,
+		FC_SP_MIN_INDEX = 18,
+		FC_SP_MAX_INDEX = 19
 	};
 
 	std::string_view StripQuotes(std::string_view s) {
@@ -126,6 +181,134 @@ namespace {
 			out_any = true;
 		}
 		return out_any || !out_ids.empty();
+	}
+
+	bool ParseCharsetTargets(std::string_view data, std::set<int>& out_ids, bool& out_any, Game_DynRpg* dynrpg, Game_Interpreter* interp) {
+		out_ids.clear();
+		out_any = false;
+		data = StripQuotes(data);
+		if (data.empty()) {
+			return false;
+		}
+		if (IsWildcardToken(data)) {
+			out_any = true;
+			return true;
+		}
+		auto tokens = Utils::Tokenize(data, [](char32_t c) { return c == ';'; });
+		for (const auto& token : tokens) {
+			std::string lower = Utils::LowerCase(Utils::TrimWhitespace(token));
+			if (lower.empty()) {
+				continue;
+			}
+			if (lower == "player" || lower == "hero") {
+				out_ids.insert(Game_Character::CharPlayer);
+			} else if (lower == "boat") {
+				out_ids.insert(Game_Character::CharBoat);
+			} else if (lower == "ship") {
+				out_ids.insert(Game_Character::CharShip);
+			} else if (lower == "airship") {
+				out_ids.insert(Game_Character::CharAirship);
+			} else if (lower == "this" || lower == "thisevent") {
+				if (dynrpg && interp) {
+					int ev_id = dynrpg->GetEventId(*interp);
+					if (ev_id > 0) {
+						out_ids.insert(ev_id);
+					}
+				}
+			} else {
+				int id = std::atoi(lower.c_str());
+				if (id == Game_Character::CharThisEvent && dynrpg && interp) {
+					id = dynrpg->GetEventId(*interp);
+				}
+				if (id > 0) {
+					out_ids.insert(id);
+				}
+			}
+		}
+		return out_any || !out_ids.empty();
+	}
+
+	std::vector<std::pair<std::string, int>> ParseBaseCharsets(std::string_view data) {
+		std::vector<std::pair<std::string, int>> result;
+		data = StripQuotes(data);
+		if (data.empty() || IsWildcardToken(data)) {
+			return result;
+		}
+		auto tokens = Utils::Tokenize(data, [](char32_t c) { return c == ';'; });
+		for (const auto& token : tokens) {
+			auto trimmed = Utils::TrimWhitespace(token);
+			if (trimmed.empty()) {
+				continue;
+			}
+			auto colon = trimmed.rfind(':');
+			if (colon != std::string_view::npos) {
+				std::string name = Utils::LowerCase(Utils::TrimWhitespace(trimmed.substr(0, colon)));
+				int idx = std::atoi(ToString(Utils::TrimWhitespace(trimmed.substr(colon + 1))).c_str());
+				result.emplace_back(std::move(name), idx);
+			} else {
+				result.emplace_back(Utils::LowerCase(trimmed), -1);
+			}
+		}
+		return result;
+	}
+
+	void ParseDirectionLayers(std::string_view data, std::array<int, 4>& out_layers, std::array<bool, 4>& out_enabled) {
+		data = StripQuotes(data);
+		if (data.empty()) {
+			return;
+		}
+		auto tokens = Utils::Tokenize(data, [](char32_t c) { return c == ';'; });
+		if (tokens.size() == 1) {
+			std::string lower = Utils::LowerCase(Utils::TrimWhitespace(tokens[0]));
+			bool en = !(lower == "none" || lower == "skip" || lower == "off");
+			int val = en ? std::atoi(lower.c_str()) : 0;
+			out_layers.fill(val);
+			out_enabled.fill(en);
+			return;
+		}
+		for (size_t d = 0; d < 4 && d < tokens.size(); ++d) {
+			std::string lower = Utils::LowerCase(Utils::TrimWhitespace(tokens[d]));
+			if (lower == "none" || lower == "skip" || lower == "off") {
+				out_enabled[d] = false;
+				out_layers[d] = 0;
+			} else {
+				out_enabled[d] = true;
+				out_layers[d] = std::atoi(lower.c_str());
+			}
+		}
+	}
+
+	std::string NormalizeCharsetFolder(std::string_view folder) {
+		std::string lower = Utils::LowerCase(StripQuotes(folder));
+		if (lower == "picture" || lower == "pictures") {
+			return "Picture";
+		}
+		return "CharSet";
+	}
+
+	std::string NormalizeFaceFolder(std::string_view folder) {
+		std::string lower = Utils::LowerCase(StripQuotes(folder));
+		if (lower == "picture" || lower == "pictures") {
+			return "Picture";
+		}
+		return "FaceSet";
+	}
+
+	DynRpg::WardrobePlugin::FaceContext ParseFaceContext(std::string_view str) {
+		std::string upper = Utils::UpperCase(StripQuotes(str));
+		if (upper == "ACTOR" || upper == "MENU") {
+			return DynRpg::WardrobePlugin::FACE_CTX_ACTOR;
+		}
+		if (upper == "MESSAGE" || upper == "MSG") {
+			return DynRpg::WardrobePlugin::FACE_CTX_MESSAGE;
+		}
+		if (upper == "SAVE" || upper == "LOAD" || upper == "FILE") {
+			return DynRpg::WardrobePlugin::FACE_CTX_SAVE;
+		}
+		if (upper == "ALL" || upper == "EVERYWHERE") {
+			return DynRpg::WardrobePlugin::FACE_CTX_ALL;
+		}
+		return DynRpg::WardrobePlugin::FACE_CTX_GAME;
 	}
 
 	DynRpg::WardrobePlugin::EquipSlot ParseEquipSlot(std::string_view str, bool allow_empty_as_none = false) {
@@ -248,7 +431,20 @@ namespace {
 		}
 	}
 
-	// Minimal self-contained XML parser for wardrobe config files
+	const Game_Actor* ResolveFaceConditionActor(const DynRpg::WardrobePlugin::Condition& cond, const Game_Actor* passed_actor) {
+		if (passed_actor) {
+			return passed_actor;
+		}
+		if (cond.actor_ids.size() == 1 && Main_Data::game_actors) {
+			return Main_Data::game_actors->GetActor(*cond.actor_ids.begin());
+		}
+		if (Main_Data::game_party) {
+			return Main_Data::game_party->GetActor(0);
+		}
+		return nullptr;
+	}
+
+	// Minimal self-contained XML parser
 	struct XmlNode {
 		std::string name;
 		std::vector<std::pair<std::string, std::string>> attributes;
@@ -329,7 +525,6 @@ namespace {
 			}
 		}
 
-		// Parse children and text until matching </name>
 		while (pos < src.size()) {
 			SkipXmlWhitespace(src, pos);
 			if (pos >= src.size()) {
@@ -395,12 +590,24 @@ namespace {
 		}
 		return roots;
 	}
+
+	template <typename F>
+	void ForEachMapCharacter(F&& fn) {
+		if (Main_Data::game_player) {
+			fn(*Main_Data::game_player);
+		}
+		for (auto vt : { Game_Vehicle::Boat, Game_Vehicle::Ship, Game_Vehicle::Airship }) {
+			if (auto* vh = Game_Map::GetVehicle(vt); vh && vh->IsInCurrentMap()) {
+				fn(*vh);
+			}
+		}
+		for (auto& ev : Game_Map::GetEvents()) {
+			fn(ev);
+		}
+	}
 }
 
-bool DynRpg::WardrobePlugin::Condition::Evaluate(const Game_Actor& actor) const {
-	if (!actor_ids.empty() && !actor_ids.count(actor.GetId())) {
-		return false;
-	}
+bool DynRpg::WardrobePlugin::Condition::Evaluate(const Game_Actor* actor) const {
 	if (switch_id > 0 && Main_Data::game_switches) {
 		if (Main_Data::game_switches->Get(switch_id) != switch_value) {
 			return false;
@@ -414,29 +621,39 @@ bool DynRpg::WardrobePlugin::Condition::Evaluate(const Game_Actor& actor) const 
 			return false;
 		}
 	}
-	if (state_id > 0) {
-		if (actor.HasState(state_id) != has_state) {
-			return false;
-		}
+
+	const bool needs_actor = !actor_ids.empty() || state_id > 0 || hp_min > 0 || hp_max < 100 || sp_min > 0 || sp_max < 100 || defending != -1 || row != -1;
+	if (!needs_actor) {
+		return true;
+	}
+	if (!actor) {
+		return false;
+	}
+
+	if (!actor_ids.empty() && !actor_ids.count(actor->GetId())) {
+		return false;
+	}
+	if (state_id > 0 && actor->HasState(state_id) != has_state) {
+		return false;
 	}
 	if (hp_min > 0 || hp_max < 100) {
-		const int max_hp = actor.GetMaxHp();
-		const int hp_pct = max_hp > 0 ? (actor.GetHp() * 100 / max_hp) : 0;
+		const int max_hp = actor->GetMaxHp();
+		const int hp_pct = max_hp > 0 ? (actor->GetHp() * 100 / max_hp) : 0;
 		if (hp_pct < hp_min || hp_pct > hp_max) {
 			return false;
 		}
 	}
 	if (sp_min > 0 || sp_max < 100) {
-		const int max_sp = actor.GetMaxSp();
-		const int sp_pct = max_sp > 0 ? (actor.GetSp() * 100 / max_sp) : 0;
+		const int max_sp = actor->GetMaxSp();
+		const int sp_pct = max_sp > 0 ? (actor->GetSp() * 100 / max_sp) : 0;
 		if (sp_pct < sp_min || sp_pct > sp_max) {
 			return false;
 		}
 	}
-	if (defending != -1 && actor.IsDefending() != (defending != 0)) {
+	if (defending != -1 && actor->IsDefending() != (defending != 0)) {
 		return false;
 	}
-	if (row != -1 && static_cast<int>(actor.GetBattleRow()) != row) {
+	if (row != -1 && static_cast<int>(actor->GetBattleRow()) != row) {
 		return false;
 	}
 	return true;
@@ -487,11 +704,154 @@ bool DynRpg::WardrobePlugin::Associator::MatchesActorAndEquip(const Game_Actor& 
 			return false;
 		}
 	}
-	return cond.Evaluate(actor);
+	return cond.Evaluate(&actor);
+}
+
+bool DynRpg::WardrobePlugin::CharsetAssociator::IsValid() const {
+	if (equip_slot == INVALID_SLOT || layer_charset.empty() || layer_index < 0) {
+		return false;
+	}
+	if (!any_target && target_ids.empty() && base_charsets.empty()) {
+		return false;
+	}
+	if (equip_slot != NONE_SLOT) {
+		if (item_ids.empty()) {
+			return false;
+		}
+		const int item_count = static_cast<int>(lcf::Data::items.size());
+		for (int id : item_ids) {
+			if (id < 0 || id > item_count) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool DynRpg::WardrobePlugin::CharsetAssociator::MatchesCharacter(const Game_Character& ch, int target_id, int map_id, const Game_Actor* lead_actor) const {
+	if (!enabled) {
+		return false;
+	}
+	if (!map_ids.empty() && !map_ids.count(map_id)) {
+		return false;
+	}
+	if (!any_target && !target_ids.empty() && !target_ids.count(target_id)) {
+		return false;
+	}
+	if (!base_charsets.empty()) {
+		std::string ch_name = Utils::LowerCase(ch.GetSpriteName());
+		int ch_idx = ch.GetSpriteIndex();
+		bool matched = false;
+		for (const auto& [name, idx] : base_charsets) {
+			if (name == ch_name && (idx == -1 || idx == ch_idx)) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) {
+			return false;
+		}
+	}
+	if (equip_slot != NONE_SLOT) {
+		if (!lead_actor || target_id != Game_Character::CharPlayer) {
+			return false;
+		}
+		const int equipped_id = GetEquippedItemId(*lead_actor, equip_slot);
+		if (!item_ids.count(equipped_id)) {
+			return false;
+		}
+	}
+	const Game_Actor* cond_actor = (target_id == Game_Character::CharPlayer) ? lead_actor : nullptr;
+	return cond.Evaluate(cond_actor);
+}
+
+bool DynRpg::WardrobePlugin::FaceAssociator::IsValid() const {
+	if (equip_slot == INVALID_SLOT || layer_faceset.empty() || layer_index < 0) {
+		return false;
+	}
+	if (equip_slot != NONE_SLOT) {
+		if (item_ids.empty()) {
+			return false;
+		}
+		const int item_count = static_cast<int>(lcf::Data::items.size());
+		for (int id : item_ids) {
+			if (id < 0 || id > item_count) {
+				return false;
+			}
+		}
+	}
+	return true;
+}
+
+bool DynRpg::WardrobePlugin::FaceAssociator::MatchesFace(std::string_view face_name, int face_index, FaceContext active_ctx, const Game_Actor* actor) const {
+	if (!enabled) {
+		return false;
+	}
+
+	switch (context) {
+		case FACE_CTX_GAME:
+			if (active_ctx != FACE_CTX_ACTOR && active_ctx != FACE_CTX_MESSAGE) {
+				return false;
+			}
+			break;
+		case FACE_CTX_ACTOR:
+			if (active_ctx != FACE_CTX_ACTOR) {
+				return false;
+			}
+			break;
+		case FACE_CTX_MESSAGE:
+			if (active_ctx != FACE_CTX_MESSAGE) {
+				return false;
+			}
+			break;
+		case FACE_CTX_SAVE:
+			if (active_ctx != FACE_CTX_SAVE) {
+				return false;
+			}
+			break;
+		case FACE_CTX_ALL:
+			break;
+	}
+
+	if (!base_faces.empty()) {
+		std::string lower_name = Utils::LowerCase(face_name);
+		bool matched = false;
+		for (const auto& [name, idx] : base_faces) {
+			if (name == lower_name && (idx == -1 || idx == face_index)) {
+				matched = true;
+				break;
+			}
+		}
+		if (!matched) {
+			return false;
+		}
+	}
+
+	const Game_Actor* eval_actor = (active_ctx == FACE_CTX_SAVE) ? nullptr : ResolveFaceConditionActor(cond, actor);
+
+	if (equip_slot != NONE_SLOT) {
+		if (!eval_actor) {
+			return false;
+		}
+		const int equipped_id = GetEquippedItemId(*eval_actor, equip_slot);
+		if (!item_ids.count(equipped_id)) {
+			return false;
+		}
+	}
+
+	return cond.Evaluate(eval_actor);
 }
 
 bool DynRpg::WardrobePlugin::ActorSignature::operator==(const ActorSignature& rhs) const {
 	return base_anim2_id == rhs.base_anim2_id &&
+		equipped == rhs.equipped &&
+		active_uids == rhs.active_uids;
+}
+
+bool DynRpg::WardrobePlugin::CharsetSignature::operator==(const CharsetSignature& rhs) const {
+	return map_id == rhs.map_id &&
+		base_name == rhs.base_name &&
+		base_index == rhs.base_index &&
 		equipped == rhs.equipped &&
 		active_uids == rhs.active_uids;
 }
@@ -504,14 +864,49 @@ DynRpg::WardrobePlugin::WardrobePlugin(Game_DynRpg& instance) :
 		if (default_config_file.empty()) {
 			default_config_file = ToString(ini.GetString(dll_name, "File", ""));
 		}
+		default_charset_config_file = ToString(ini.GetString(dll_name, "CharsetConfigFile", ""));
+		if (default_charset_config_file.empty()) {
+			default_charset_config_file = ToString(ini.GetString(dll_name, "CharsetFile", ""));
+		}
+		default_face_config_file = ToString(ini.GetString(dll_name, "FaceConfigFile", ""));
+		if (default_face_config_file.empty()) {
+			default_face_config_file = ToString(ini.GetString(dll_name, "FaceFile", ""));
+		}
 	}
 	active_config_file = default_config_file;
+	active_charset_config_file = default_charset_config_file;
+	active_face_config_file = default_face_config_file;
 	LoadConfig(false);
+
+	auto has_default_file = [](std::initializer_list<std::string_view> candidates) {
+		auto fs = FileFinder::Game();
+		if (!fs) {
+			return false;
+		}
+		for (auto name : candidates) {
+			if (!fs.FindFile("DynPlugins", name).empty()) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	if (!default_charset_config_file.empty() || has_default_file({ "DynWardrobeCharset.json", "DynWardrobeCharset.xml", "DynWardrobeCharset.csv" })) {
+		LoadCharsetConfig(false);
+	} else {
+		charset_config_loaded = true;
+	}
+
+	if (!default_face_config_file.empty() || has_default_file({ "DynWardrobeFace.json", "DynWardrobeFace.xml", "DynWardrobeFace.csv" })) {
+		LoadFaceConfig(false);
+	} else {
+		face_config_loaded = true;
+	}
 }
 
 DynRpg::WardrobePlugin::~WardrobePlugin() = default;
 
-std::string DynRpg::WardrobePlugin::ResolveConfigPath(std::string_view path) const {
+std::string DynRpg::WardrobePlugin::ResolveConfigPath(std::string_view path, ConfigKind kind) const {
 	auto fs = FileFinder::Game();
 	if (!path.empty()) {
 		std::string canonical = FileFinder::MakeCanonical(path, 1);
@@ -531,6 +926,30 @@ std::string DynRpg::WardrobePlugin::ResolveConfigPath(std::string_view path) con
 		return canonical;
 	}
 
+	if (kind == ConfigKind::Charset) {
+		if (fs) {
+			for (std::string_view candidate : { "DynWardrobeCharset.json", "DynWardrobeCharset.xml", "DynWardrobeCharset.csv" }) {
+				std::string found = fs.FindFile("DynPlugins", candidate);
+				if (!found.empty()) {
+					return found;
+				}
+			}
+		}
+		return "DynPlugins/DynWardrobeCharset.csv";
+	}
+
+	if (kind == ConfigKind::Face) {
+		if (fs) {
+			for (std::string_view candidate : { "DynWardrobeFace.json", "DynWardrobeFace.xml", "DynWardrobeFace.csv" }) {
+				std::string found = fs.FindFile("DynPlugins", candidate);
+				if (!found.empty()) {
+					return found;
+				}
+			}
+		}
+		return "DynPlugins/DynWardrobeFace.csv";
+	}
+
 	if (fs) {
 		for (std::string_view candidate : { "DynWardrobe.json", "DynWardrobe.xml", "DynWardrobe.csv" }) {
 			std::string found = fs.FindFile("DynPlugins", candidate);
@@ -547,7 +966,7 @@ bool DynRpg::WardrobePlugin::LoadConfig(bool allow_async_yield) {
 		return true;
 	}
 
-	std::string target_path = ResolveConfigPath(active_config_file);
+	std::string target_path = ResolveConfigPath(active_config_file, ConfigKind::Main);
 	auto [dir, file] = FileFinder::GetPathAndFilename(target_path);
 
 	auto* request = AsyncHandler::RequestFile(dir.empty() ? "." : dir, file);
@@ -559,14 +978,18 @@ bool DynRpg::WardrobePlugin::LoadConfig(bool allow_async_yield) {
 			config_load_pending = false;
 			config_loaded = true;
 			wardrobe.clear();
+			charset_wardrobe.clear();
+			face_wardrobe.clear();
 			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 			if (!is) {
 				Output::Warning("DynWardrobe: Could not open {}", target_path);
 			} else {
-				ParseConfigStream(is, target_path);
+				ParseConfigStream(is, target_path, ConfigKind::Main);
 			}
 			if (in_battle) {
 				UpdateActors(false);
+			} else if (!charset_wardrobe.empty()) {
+				UpdateCharacters(false);
 			}
 		});
 		request->Start();
@@ -576,31 +999,136 @@ bool DynRpg::WardrobePlugin::LoadConfig(bool allow_async_yield) {
 	config_load_pending = false;
 	config_loaded = true;
 	wardrobe.clear();
+	charset_wardrobe.clear();
+	face_wardrobe.clear();
 	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 	if (!is) {
 		Output::Warning("DynWardrobe: Could not open {}", target_path);
 	} else {
-		ParseConfigStream(is, target_path);
+		ParseConfigStream(is, target_path, ConfigKind::Main);
 	}
 	return true;
 }
 
-void DynRpg::WardrobePlugin::ParseConfigStream(Filesystem_Stream::InputStream& is, std::string_view filename) {
+bool DynRpg::WardrobePlugin::LoadCharsetConfig(bool allow_async_yield) {
+	if (charset_config_loaded) {
+		return true;
+	}
+
+	std::string target_path = ResolveConfigPath(active_charset_config_file, ConfigKind::Charset);
+	auto [dir, file] = FileFinder::GetPathAndFilename(target_path);
+
+	auto* request = AsyncHandler::RequestFile(dir.empty() ? "." : dir, file);
+	request->SetImportantFile(true);
+
+	if (!request->IsReady()) {
+		charset_config_load_pending = true;
+		charset_config_request = request->Bind([this, target_path](FileRequestResult*) {
+			charset_config_load_pending = false;
+			charset_config_loaded = true;
+			charset_wardrobe.clear();
+			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
+			if (!is) {
+				Output::Warning("DynWardrobe: Could not open {}", target_path);
+			} else {
+				ParseConfigStream(is, target_path, ConfigKind::Charset);
+			}
+			UpdateCharacters(false);
+		});
+		request->Start();
+		return !allow_async_yield;
+	}
+
+	charset_config_load_pending = false;
+	charset_config_loaded = true;
+	charset_wardrobe.clear();
+	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
+	if (!is) {
+		Output::Warning("DynWardrobe: Could not open {}", target_path);
+	} else {
+		ParseConfigStream(is, target_path, ConfigKind::Charset);
+	}
+	return true;
+}
+
+bool DynRpg::WardrobePlugin::LoadFaceConfig(bool allow_async_yield) {
+	if (face_config_loaded) {
+		return true;
+	}
+
+	std::string target_path = ResolveConfigPath(active_face_config_file, ConfigKind::Face);
+	auto [dir, file] = FileFinder::GetPathAndFilename(target_path);
+
+	auto* request = AsyncHandler::RequestFile(dir.empty() ? "." : dir, file);
+	request->SetImportantFile(true);
+
+	if (!request->IsReady()) {
+		face_config_load_pending = true;
+		face_config_request = request->Bind([this, target_path](FileRequestResult*) {
+			face_config_load_pending = false;
+			face_config_loaded = true;
+			face_wardrobe.clear();
+			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
+			if (!is) {
+				Output::Warning("DynWardrobe: Could not open {}", target_path);
+			} else {
+				ParseConfigStream(is, target_path, ConfigKind::Face);
+			}
+		});
+		request->Start();
+		return !allow_async_yield;
+	}
+
+	face_config_load_pending = false;
+	face_config_loaded = true;
+	face_wardrobe.clear();
+	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
+	if (!is) {
+		Output::Warning("DynWardrobe: Could not open {}", target_path);
+	} else {
+		ParseConfigStream(is, target_path, ConfigKind::Face);
+	}
+	return true;
+}
+
+void DynRpg::WardrobePlugin::ParseConfigStream(Filesystem_Stream::InputStream& is, std::string_view filename, ConfigKind kind) {
 	std::string lower = Utils::LowerCase(filename);
 	if (EndsWith(lower, ".json")) {
-		ParseJson(is);
+		ParseJson(is, kind);
 	} else if (EndsWith(lower, ".xml")) {
-		ParseXml(is);
+		ParseXml(is, kind);
 	} else {
-		ParseCsv(is);
+		if (kind == ConfigKind::Charset) {
+			ParseCharsetCsv(is);
+		} else if (kind == ConfigKind::Face) {
+			ParseFaceCsv(is);
+		} else {
+			ParseBattleCsv(is);
+		}
 	}
 	SortRules();
+	SortCharsetRules();
+	SortFaceRules();
 }
 
 void DynRpg::WardrobePlugin::SortRules() {
 	std::stable_sort(wardrobe.begin(), wardrobe.end(), [](const Associator& a, const Associator& b) {
 		return std::tie(a.drawing_layer, a.equip_slot, a.item_anim2_id, a.actor_anim2_ids, a.item_ids) <
 			std::tie(b.drawing_layer, b.equip_slot, b.item_anim2_id, b.actor_anim2_ids, b.item_ids);
+	});
+}
+
+void DynRpg::WardrobePlugin::SortCharsetRules() {
+	std::stable_sort(charset_wardrobe.begin(), charset_wardrobe.end(), [](const CharsetAssociator& a, const CharsetAssociator& b) {
+		return std::tie(a.equip_slot, a.layer_charset, a.layer_index, a.uid) <
+			std::tie(b.equip_slot, b.layer_charset, b.layer_index, b.uid);
+	});
+}
+
+void DynRpg::WardrobePlugin::SortFaceRules() {
+	std::stable_sort(face_wardrobe.begin(), face_wardrobe.end(), [](const FaceAssociator& a, const FaceAssociator& b) {
+		return std::tie(a.drawing_layer, a.equip_slot, a.layer_faceset, a.layer_index, a.uid) <
+			std::tie(b.drawing_layer, b.equip_slot, b.layer_faceset, b.layer_index, b.uid);
 	});
 }
 
@@ -634,7 +1162,70 @@ void DynRpg::WardrobePlugin::UpsertRule(Associator assoc) {
 	SortRules();
 }
 
-void DynRpg::WardrobePlugin::ParseCsv(Filesystem_Stream::InputStream& is) {
+void DynRpg::WardrobePlugin::UpsertCharsetRule(CharsetAssociator assoc) {
+	if (!assoc.IsValid()) {
+		return;
+	}
+
+	auto it = charset_wardrobe.end();
+	if (!assoc.rule_id.empty()) {
+		it = std::find_if(charset_wardrobe.begin(), charset_wardrobe.end(), [&](const CharsetAssociator& existing) {
+			return existing.rule_id == assoc.rule_id;
+		});
+	} else {
+		it = std::find_if(charset_wardrobe.begin(), charset_wardrobe.end(), [&](const CharsetAssociator& existing) {
+			return existing.any_target == assoc.any_target &&
+				existing.target_ids == assoc.target_ids &&
+				existing.base_charsets == assoc.base_charsets &&
+				existing.equip_slot == assoc.equip_slot &&
+				existing.item_ids == assoc.item_ids &&
+				Utils::StrICmp(existing.layer_charset, assoc.layer_charset) == 0 &&
+				existing.layer_index == assoc.layer_index;
+		});
+	}
+
+	if (it != charset_wardrobe.end()) {
+		assoc.uid = it->uid;
+		*it = std::move(assoc);
+	} else {
+		assoc.uid = next_uid++;
+		charset_wardrobe.push_back(std::move(assoc));
+	}
+	SortCharsetRules();
+}
+
+void DynRpg::WardrobePlugin::UpsertFaceRule(FaceAssociator assoc) {
+	if (!assoc.IsValid()) {
+		return;
+	}
+
+	auto it = face_wardrobe.end();
+	if (!assoc.rule_id.empty()) {
+		it = std::find_if(face_wardrobe.begin(), face_wardrobe.end(), [&](const FaceAssociator& existing) {
+			return existing.rule_id == assoc.rule_id;
+		});
+	} else {
+		it = std::find_if(face_wardrobe.begin(), face_wardrobe.end(), [&](const FaceAssociator& existing) {
+			return existing.context == assoc.context &&
+				existing.base_faces == assoc.base_faces &&
+				existing.equip_slot == assoc.equip_slot &&
+				existing.item_ids == assoc.item_ids &&
+				Utils::StrICmp(existing.layer_faceset, assoc.layer_faceset) == 0 &&
+				existing.layer_index == assoc.layer_index;
+		});
+	}
+
+	if (it != face_wardrobe.end()) {
+		assoc.uid = it->uid;
+		*it = std::move(assoc);
+	} else {
+		assoc.uid = next_uid++;
+		face_wardrobe.push_back(std::move(assoc));
+	}
+	SortFaceRules();
+}
+
+void DynRpg::WardrobePlugin::ParseBattleCsv(Filesystem_Stream::InputStream& is) {
 	std::string line;
 	if (!Utils::ReadLine(is, line)) {
 		return;
@@ -704,9 +1295,156 @@ void DynRpg::WardrobePlugin::ParseCsv(Filesystem_Stream::InputStream& is) {
 	}
 }
 
-void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is) {
+void DynRpg::WardrobePlugin::ParseCharsetCsv(Filesystem_Stream::InputStream& is) {
+	std::string line;
+	if (!Utils::ReadLine(is, line)) {
+		return;
+	}
+
+	while (Utils::ReadLine(is, line)) {
+		if (Utils::TrimWhitespace(line).empty()) {
+			continue;
+		}
+
+		auto cols = Utils::Tokenize(line, [](char32_t c) { return c == ','; });
+		if (cols.size() <= CS_DRAWING_LAYERS_INDEX) {
+			continue;
+		}
+
+		CharsetAssociator assoc;
+		ParseCharsetTargets(cols[CS_TARGET_IDS_INDEX], assoc.target_ids, assoc.any_target, nullptr, nullptr);
+		assoc.base_charsets = ParseBaseCharsets(cols[CS_BASE_CHARSETS_INDEX]);
+		assoc.equip_slot = ParseEquipSlot(cols[CS_EQUIP_SLOT_INDEX], true);
+		assoc.item_ids = ParseIntSet(cols[CS_ITEM_IDS_INDEX]);
+		assoc.layer_charset = ToString(StripQuotes(cols[CS_LAYER_CHARSET_INDEX]));
+		assoc.layer_index = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_LAYER_INDEX_INDEX])).c_str());
+		ParseDirectionLayers(cols[CS_DRAWING_LAYERS_INDEX], assoc.drawing_layers, assoc.dir_enabled);
+
+		if (cols.size() > CS_FOLDER_INDEX && !Utils::TrimWhitespace(cols[CS_FOLDER_INDEX]).empty()) {
+			assoc.folder = NormalizeCharsetFolder(cols[CS_FOLDER_INDEX]);
+		}
+		if (cols.size() > CS_MAP_IDS_INDEX) {
+			assoc.map_ids = ParseIntSet(cols[CS_MAP_IDS_INDEX]);
+		}
+		if (cols.size() > CS_RULE_ID_INDEX) {
+			assoc.rule_id = ToString(StripQuotes(cols[CS_RULE_ID_INDEX]));
+		}
+		if (cols.size() > CS_ACTOR_IDS_INDEX) {
+			assoc.cond.actor_ids = ParseIntSet(cols[CS_ACTOR_IDS_INDEX]);
+		}
+		if (cols.size() > CS_SWITCH_ID_INDEX) {
+			ParseNegatableId(cols[CS_SWITCH_ID_INDEX], assoc.cond.switch_id, assoc.cond.switch_value);
+		}
+		if (cols.size() > CS_VAR_ID_INDEX) {
+			assoc.cond.variable_id = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_VAR_ID_INDEX])).c_str());
+		}
+		if (cols.size() > CS_VAR_OP_INDEX) {
+			assoc.cond.variable_op = ParseVariableOp(cols[CS_VAR_OP_INDEX]);
+		}
+		if (cols.size() > CS_VAR_VAL_INDEX) {
+			assoc.cond.variable_value = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_VAR_VAL_INDEX])).c_str());
+		}
+		if (cols.size() > CS_STATE_ID_INDEX) {
+			ParseNegatableId(cols[CS_STATE_ID_INDEX], assoc.cond.state_id, assoc.cond.has_state);
+		}
+		if (cols.size() > CS_HP_MIN_INDEX && !Utils::TrimWhitespace(cols[CS_HP_MIN_INDEX]).empty()) {
+			assoc.cond.hp_min = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_HP_MIN_INDEX])).c_str());
+		}
+		if (cols.size() > CS_HP_MAX_INDEX && !Utils::TrimWhitespace(cols[CS_HP_MAX_INDEX]).empty()) {
+			assoc.cond.hp_max = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_HP_MAX_INDEX])).c_str());
+		}
+		if (cols.size() > CS_SP_MIN_INDEX && !Utils::TrimWhitespace(cols[CS_SP_MIN_INDEX]).empty()) {
+			assoc.cond.sp_min = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_SP_MIN_INDEX])).c_str());
+		}
+		if (cols.size() > CS_SP_MAX_INDEX && !Utils::TrimWhitespace(cols[CS_SP_MAX_INDEX]).empty()) {
+			assoc.cond.sp_max = std::atoi(ToString(Utils::TrimWhitespace(cols[CS_SP_MAX_INDEX])).c_str());
+		}
+
+		if (assoc.IsValid()) {
+			assoc.uid = next_uid++;
+			charset_wardrobe.push_back(std::move(assoc));
+		}
+	}
+}
+
+void DynRpg::WardrobePlugin::ParseFaceCsv(Filesystem_Stream::InputStream& is) {
+	std::string line;
+	if (!Utils::ReadLine(is, line)) {
+		return;
+	}
+
+	while (Utils::ReadLine(is, line)) {
+		if (Utils::TrimWhitespace(line).empty()) {
+			continue;
+		}
+
+		auto cols = Utils::Tokenize(line, [](char32_t c) { return c == ','; });
+		if (cols.size() <= FC_DRAWING_LAYER_INDEX) {
+			continue;
+		}
+
+		FaceAssociator assoc;
+		assoc.base_faces = ParseBaseCharsets(cols[FC_BASE_FACES_INDEX]);
+		assoc.equip_slot = ParseEquipSlot(cols[FC_EQUIP_SLOT_INDEX], true);
+		assoc.item_ids = ParseIntSet(cols[FC_ITEM_IDS_INDEX]);
+		assoc.layer_faceset = ToString(StripQuotes(cols[FC_LAYER_FACESET_INDEX]));
+		assoc.layer_index = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_LAYER_INDEX_INDEX])).c_str());
+		assoc.drawing_layer = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_DRAWING_LAYER_INDEX])).c_str());
+
+		if (cols.size() > FC_IGNORE_FLIP_INDEX) {
+			assoc.ignore_flip = ParseBool(cols[FC_IGNORE_FLIP_INDEX], false);
+		}
+		if (cols.size() > FC_FOLDER_INDEX && !Utils::TrimWhitespace(cols[FC_FOLDER_INDEX]).empty()) {
+			assoc.folder = NormalizeFaceFolder(cols[FC_FOLDER_INDEX]);
+		}
+		if (cols.size() > FC_CONTEXT_INDEX) {
+			assoc.context = ParseFaceContext(cols[FC_CONTEXT_INDEX]);
+		}
+		if (cols.size() > FC_RULE_ID_INDEX) {
+			assoc.rule_id = ToString(StripQuotes(cols[FC_RULE_ID_INDEX]));
+		}
+		if (cols.size() > FC_ACTOR_IDS_INDEX) {
+			assoc.cond.actor_ids = ParseIntSet(cols[FC_ACTOR_IDS_INDEX]);
+		}
+		if (cols.size() > FC_SWITCH_ID_INDEX) {
+			ParseNegatableId(cols[FC_SWITCH_ID_INDEX], assoc.cond.switch_id, assoc.cond.switch_value);
+		}
+		if (cols.size() > FC_VAR_ID_INDEX) {
+			assoc.cond.variable_id = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_VAR_ID_INDEX])).c_str());
+		}
+		if (cols.size() > FC_VAR_OP_INDEX) {
+			assoc.cond.variable_op = ParseVariableOp(cols[FC_VAR_OP_INDEX]);
+		}
+		if (cols.size() > FC_VAR_VAL_INDEX) {
+			assoc.cond.variable_value = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_VAR_VAL_INDEX])).c_str());
+		}
+		if (cols.size() > FC_STATE_ID_INDEX) {
+			ParseNegatableId(cols[FC_STATE_ID_INDEX], assoc.cond.state_id, assoc.cond.has_state);
+		}
+		if (cols.size() > FC_HP_MIN_INDEX && !Utils::TrimWhitespace(cols[FC_HP_MIN_INDEX]).empty()) {
+			assoc.cond.hp_min = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_HP_MIN_INDEX])).c_str());
+		}
+		if (cols.size() > FC_HP_MAX_INDEX && !Utils::TrimWhitespace(cols[FC_HP_MAX_INDEX]).empty()) {
+			assoc.cond.hp_max = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_HP_MAX_INDEX])).c_str());
+		}
+		if (cols.size() > FC_SP_MIN_INDEX && !Utils::TrimWhitespace(cols[FC_SP_MIN_INDEX]).empty()) {
+			assoc.cond.sp_min = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_SP_MIN_INDEX])).c_str());
+		}
+		if (cols.size() > FC_SP_MAX_INDEX && !Utils::TrimWhitespace(cols[FC_SP_MAX_INDEX]).empty()) {
+			assoc.cond.sp_max = std::atoi(ToString(Utils::TrimWhitespace(cols[FC_SP_MAX_INDEX])).c_str());
+		}
+
+		if (assoc.IsValid()) {
+			assoc.uid = next_uid++;
+			face_wardrobe.push_back(std::move(assoc));
+		}
+	}
+}
+
+void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is, ConfigKind kind) {
 #ifndef HAVE_NLOHMANN_JSON
 	(void)is;
+	(void)kind;
 	Output::Warning("DynWardrobe: JSON support is not compiled in");
 #else
 	auto raw = Utils::ReadStream(is);
@@ -716,22 +1454,6 @@ void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is) {
 	nlohmann::json root = nlohmann::json::parse(text, nullptr, false);
 	if (root.is_discarded()) {
 		Output::Warning("DynWardrobe: Invalid JSON config file");
-		return;
-	}
-
-	const nlohmann::json* array_node = nullptr;
-	if (root.is_array()) {
-		array_node = &root;
-	} else if (root.is_object()) {
-		if (root.contains("layers") && root["layers"].is_array()) {
-			array_node = &root["layers"];
-		} else if (root.contains("wardrobe") && root["wardrobe"].is_array()) {
-			array_node = &root["wardrobe"];
-		}
-	}
-
-	if (!array_node) {
-		Output::Warning("DynWardrobe: JSON root must be an array or contain a 'layers' array");
 		return;
 	}
 
@@ -768,6 +1490,22 @@ void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is) {
 			} else {
 				out = ParseIntSet(val.get<std::string>());
 			}
+		}
+	};
+
+	auto read_name_index_list = [](const nlohmann::json& val, std::vector<std::pair<std::string, int>>& out) {
+		if (val.is_array()) {
+			for (const auto& elem : val) {
+				if (elem.is_string()) {
+					auto parsed = ParseBaseCharsets(elem.get<std::string>());
+					out.insert(out.end(), parsed.begin(), parsed.end());
+				} else if (elem.is_object() && elem.contains("name") && elem["name"].is_string()) {
+					int idx = elem.contains("index") && elem["index"].is_number_integer() ? elem["index"].get<int>() : -1;
+					out.emplace_back(Utils::LowerCase(elem["name"].get<std::string>()), idx);
+				}
+			}
+		} else if (val.is_string()) {
+			out = ParseBaseCharsets(val.get<std::string>());
 		}
 	};
 
@@ -840,60 +1578,288 @@ void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is) {
 		}
 	};
 
-	for (const auto& entry : *array_node) {
-		if (!entry.is_object()) {
-			continue;
-		}
+	auto parse_battle_array = [&](const nlohmann::json& arr) {
+		for (const auto& entry : arr) {
+			if (!entry.is_object()) {
+				continue;
+			}
+			Associator assoc;
+			assoc.equip_slot = NONE_SLOT;
+			assoc.any_actor_anim2 = false;
 
-		Associator assoc;
-		assoc.equip_slot = NONE_SLOT;
-		assoc.any_actor_anim2 = false;
+			if (entry.contains("id") && entry["id"].is_string()) {
+				assoc.rule_id = entry["id"].get<std::string>();
+			} else if (entry.contains("rule_id") && entry["rule_id"].is_string()) {
+				assoc.rule_id = entry["rule_id"].get<std::string>();
+			}
+			if (entry.contains("enabled") && entry["enabled"].is_boolean()) {
+				assoc.enabled = entry["enabled"].get<bool>();
+			}
+			if (entry.contains("item_ids")) {
+				read_int_set(entry["item_ids"], assoc.item_ids);
+			}
+			if (entry.contains("equip_slot") && entry["equip_slot"].is_string()) {
+				assoc.equip_slot = ParseEquipSlot(entry["equip_slot"].get<std::string>(), true);
+			}
+			if (entry.contains("item_anim2_id") && entry["item_anim2_id"].is_number_integer()) {
+				assoc.item_anim2_id = entry["item_anim2_id"].get<int>();
+			}
+			if (entry.contains("drawing_layer") && entry["drawing_layer"].is_number_integer()) {
+				assoc.drawing_layer = entry["drawing_layer"].get<int>();
+			}
+			if (entry.contains("actor_anim2_ids")) {
+				read_int_set(entry["actor_anim2_ids"], assoc.actor_anim2_ids, &assoc.any_actor_anim2);
+			} else {
+				assoc.any_actor_anim2 = true;
+			}
 
-		if (entry.contains("id") && entry["id"].is_string()) {
-			assoc.rule_id = entry["id"].get<std::string>();
-		} else if (entry.contains("rule_id") && entry["rule_id"].is_string()) {
-			assoc.rule_id = entry["rule_id"].get<std::string>();
+			read_conditions(entry, assoc.cond);
+			if (entry.contains("conditions") && entry["conditions"].is_object()) {
+				read_conditions(entry["conditions"], assoc.cond);
+			}
+
+			if (assoc.IsValid()) {
+				assoc.uid = next_uid++;
+				wardrobe.push_back(std::move(assoc));
+			}
 		}
-		if (entry.contains("enabled") && entry["enabled"].is_boolean()) {
-			assoc.enabled = entry["enabled"].get<bool>();
+	};
+
+	auto parse_charset_array = [&](const nlohmann::json& arr) {
+		for (const auto& entry : arr) {
+			if (!entry.is_object()) {
+				continue;
+			}
+			CharsetAssociator assoc;
+			if (entry.contains("id") && entry["id"].is_string()) {
+				assoc.rule_id = entry["id"].get<std::string>();
+			} else if (entry.contains("rule_id") && entry["rule_id"].is_string()) {
+				assoc.rule_id = entry["rule_id"].get<std::string>();
+			}
+			if (entry.contains("enabled") && entry["enabled"].is_boolean()) {
+				assoc.enabled = entry["enabled"].get<bool>();
+			}
+			if (entry.contains("target_ids")) {
+				const auto& t = entry["target_ids"];
+				if (t.is_array()) {
+					for (const auto& elem : t) {
+						if (elem.is_number_integer()) {
+							assoc.target_ids.insert(elem.get<int>());
+						} else if (elem.is_string()) {
+							std::set<int> tmp;
+							bool tmp_any = false;
+							ParseCharsetTargets(elem.get<std::string>(), tmp, tmp_any, nullptr, nullptr);
+							assoc.any_target |= tmp_any;
+							assoc.target_ids.insert(tmp.begin(), tmp.end());
+						}
+					}
+				} else if (t.is_number_integer()) {
+					assoc.target_ids.insert(t.get<int>());
+				} else if (t.is_string()) {
+					ParseCharsetTargets(t.get<std::string>(), assoc.target_ids, assoc.any_target, nullptr, nullptr);
+				}
+			}
+			if (entry.contains("map_ids")) {
+				read_int_set(entry["map_ids"], assoc.map_ids);
+			}
+			if (entry.contains("base_charsets")) {
+				read_name_index_list(entry["base_charsets"], assoc.base_charsets);
+			}
+			if (entry.contains("equip_slot") && entry["equip_slot"].is_string()) {
+				assoc.equip_slot = ParseEquipSlot(entry["equip_slot"].get<std::string>(), true);
+			}
+			if (entry.contains("item_ids")) {
+				read_int_set(entry["item_ids"], assoc.item_ids);
+			}
+			if (entry.contains("layer_charset") && entry["layer_charset"].is_string()) {
+				assoc.layer_charset = entry["layer_charset"].get<std::string>();
+			}
+			if (entry.contains("layer_index") && entry["layer_index"].is_number_integer()) {
+				assoc.layer_index = entry["layer_index"].get<int>();
+			}
+			if (entry.contains("folder") && entry["folder"].is_string()) {
+				assoc.folder = NormalizeCharsetFolder(entry["folder"].get<std::string>());
+			}
+			if (entry.contains("drawing_layer") && entry["drawing_layer"].is_number_integer()) {
+				assoc.drawing_layers.fill(entry["drawing_layer"].get<int>());
+			}
+			if (entry.contains("drawing_layers")) {
+				const auto& dl = entry["drawing_layers"];
+				if (dl.is_array()) {
+					for (size_t d = 0; d < 4 && d < dl.size(); ++d) {
+						if (dl[d].is_number_integer()) {
+							assoc.drawing_layers[d] = dl[d].get<int>();
+							assoc.dir_enabled[d] = true;
+						} else if (dl[d].is_string()) {
+							std::string s = Utils::LowerCase(dl[d].get<std::string>());
+							if (s == "none" || s == "skip" || s == "off") {
+								assoc.dir_enabled[d] = false;
+							} else {
+								assoc.drawing_layers[d] = std::atoi(s.c_str());
+								assoc.dir_enabled[d] = true;
+							}
+						}
+					}
+				} else if (dl.is_object()) {
+					static constexpr const char* dirs[4] = { "up", "right", "down", "left" };
+					for (size_t d = 0; d < 4; ++d) {
+						if (dl.contains(dirs[d])) {
+							if (dl[dirs[d]].is_number_integer()) {
+								assoc.drawing_layers[d] = dl[dirs[d]].get<int>();
+							} else if (dl[dirs[d]].is_boolean() && !dl[dirs[d]].get<bool>()) {
+								assoc.dir_enabled[d] = false;
+							}
+						}
+					}
+				} else if (dl.is_string()) {
+					ParseDirectionLayers(dl.get<std::string>(), assoc.drawing_layers, assoc.dir_enabled);
+				}
+			}
+
+			read_conditions(entry, assoc.cond);
+			if (entry.contains("conditions") && entry["conditions"].is_object()) {
+				read_conditions(entry["conditions"], assoc.cond);
+			}
+
+			if (assoc.IsValid()) {
+				assoc.uid = next_uid++;
+				charset_wardrobe.push_back(std::move(assoc));
+			}
 		}
-		if (entry.contains("item_ids")) {
-			read_int_set(entry["item_ids"], assoc.item_ids);
+	};
+
+	auto parse_face_array = [&](const nlohmann::json& arr) {
+		for (const auto& entry : arr) {
+			if (!entry.is_object()) {
+				continue;
+			}
+			FaceAssociator assoc;
+			if (entry.contains("id") && entry["id"].is_string()) {
+				assoc.rule_id = entry["id"].get<std::string>();
+			} else if (entry.contains("rule_id") && entry["rule_id"].is_string()) {
+				assoc.rule_id = entry["rule_id"].get<std::string>();
+			}
+			if (entry.contains("enabled") && entry["enabled"].is_boolean()) {
+				assoc.enabled = entry["enabled"].get<bool>();
+			}
+			if (entry.contains("context") && entry["context"].is_string()) {
+				assoc.context = ParseFaceContext(entry["context"].get<std::string>());
+			} else if (entry.contains("ctx") && entry["ctx"].is_string()) {
+				assoc.context = ParseFaceContext(entry["ctx"].get<std::string>());
+			}
+			if (entry.contains("base_faces")) {
+				read_name_index_list(entry["base_faces"], assoc.base_faces);
+			}
+			if (entry.contains("equip_slot") && entry["equip_slot"].is_string()) {
+				assoc.equip_slot = ParseEquipSlot(entry["equip_slot"].get<std::string>(), true);
+			}
+			if (entry.contains("item_ids")) {
+				read_int_set(entry["item_ids"], assoc.item_ids);
+			}
+			if (entry.contains("layer_faceset") && entry["layer_faceset"].is_string()) {
+				assoc.layer_faceset = entry["layer_faceset"].get<std::string>();
+			} else if (entry.contains("layer_face") && entry["layer_face"].is_string()) {
+				assoc.layer_faceset = entry["layer_face"].get<std::string>();
+			}
+			if (entry.contains("layer_index") && entry["layer_index"].is_number_integer()) {
+				assoc.layer_index = entry["layer_index"].get<int>();
+			}
+			if (entry.contains("folder") && entry["folder"].is_string()) {
+				assoc.folder = NormalizeFaceFolder(entry["folder"].get<std::string>());
+			}
+			if (entry.contains("drawing_layer") && entry["drawing_layer"].is_number_integer()) {
+				assoc.drawing_layer = entry["drawing_layer"].get<int>();
+			}
+			if (entry.contains("ignore_flip") && entry["ignore_flip"].is_boolean()) {
+				assoc.ignore_flip = entry["ignore_flip"].get<bool>();
+			} else if (entry.contains("no_flip") && entry["no_flip"].is_boolean()) {
+				assoc.ignore_flip = entry["no_flip"].get<bool>();
+			}
+
+			read_conditions(entry, assoc.cond);
+			if (entry.contains("conditions") && entry["conditions"].is_object()) {
+				read_conditions(entry["conditions"], assoc.cond);
+			}
+
+			if (assoc.IsValid()) {
+				assoc.uid = next_uid++;
+				face_wardrobe.push_back(std::move(assoc));
+			}
 		}
-		if (entry.contains("equip_slot") && entry["equip_slot"].is_string()) {
-			assoc.equip_slot = ParseEquipSlot(entry["equip_slot"].get<std::string>(), true);
-		}
-		if (entry.contains("item_anim2_id") && entry["item_anim2_id"].is_number_integer()) {
-			assoc.item_anim2_id = entry["item_anim2_id"].get<int>();
-		}
-		if (entry.contains("drawing_layer") && entry["drawing_layer"].is_number_integer()) {
-			assoc.drawing_layer = entry["drawing_layer"].get<int>();
-		}
-		if (entry.contains("actor_anim2_ids")) {
-			read_int_set(entry["actor_anim2_ids"], assoc.actor_anim2_ids, &assoc.any_actor_anim2);
+	};
+
+	if (root.is_array()) {
+		if (kind == ConfigKind::Charset) {
+			parse_charset_array(root);
+		} else if (kind == ConfigKind::Face) {
+			parse_face_array(root);
 		} else {
-			assoc.any_actor_anim2 = true;
+			parse_battle_array(root);
 		}
-
-		read_conditions(entry, assoc.cond);
-		if (entry.contains("conditions") && entry["conditions"].is_object()) {
-			read_conditions(entry["conditions"], assoc.cond);
+	} else if (root.is_object()) {
+		if (kind == ConfigKind::Main) {
+			if (root.contains("layers") && root["layers"].is_array()) {
+				parse_battle_array(root["layers"]);
+			} else if (root.contains("wardrobe") && root["wardrobe"].is_array()) {
+				parse_battle_array(root["wardrobe"]);
+			}
 		}
-
-		if (assoc.IsValid()) {
-			assoc.uid = next_uid++;
-			wardrobe.push_back(std::move(assoc));
+		if (kind == ConfigKind::Main || kind == ConfigKind::Charset) {
+			if (root.contains("charsets") && root["charsets"].is_array()) {
+				parse_charset_array(root["charsets"]);
+			} else if (root.contains("map_layers") && root["map_layers"].is_array()) {
+				parse_charset_array(root["map_layers"]);
+			}
+		}
+		if (kind == ConfigKind::Main || kind == ConfigKind::Face) {
+			if (root.contains("facesets") && root["facesets"].is_array()) {
+				parse_face_array(root["facesets"]);
+			} else if (root.contains("faces") && root["faces"].is_array()) {
+				parse_face_array(root["faces"]);
+			}
 		}
 	}
 #endif
 }
 
-void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is) {
+void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is, ConfigKind kind) {
 	auto raw = Utils::ReadStream(is);
 	std::string text(raw.begin(), raw.end());
 	auto roots = ParseXmlDocument(std::move(text));
 
-	auto apply_field = [](std::string_view key, std::string_view val, Associator& assoc) {
+	auto apply_condition_field = [](std::string_view key, std::string_view val, Condition& cond) {
+		if (key == "actor_ids") {
+			cond.actor_ids = ParseIntSet(val);
+		} else if (key == "switch_id") {
+			ParseNegatableId(val, cond.switch_id, cond.switch_value);
+		} else if (key == "switch_value") {
+			cond.switch_value = ParseBool(val, true);
+		} else if (key == "variable_id") {
+			cond.variable_id = std::atoi(ToString(val).c_str());
+		} else if (key == "variable_op") {
+			cond.variable_op = ParseVariableOp(val);
+		} else if (key == "variable_value") {
+			cond.variable_value = std::atoi(ToString(val).c_str());
+		} else if (key == "state_id") {
+			ParseNegatableId(val, cond.state_id, cond.has_state);
+		} else if (key == "has_state") {
+			cond.has_state = ParseBool(val, true);
+		} else if (key == "hp_min") {
+			cond.hp_min = std::atoi(ToString(val).c_str());
+		} else if (key == "hp_max") {
+			cond.hp_max = std::atoi(ToString(val).c_str());
+		} else if (key == "sp_min") {
+			cond.sp_min = std::atoi(ToString(val).c_str());
+		} else if (key == "sp_max") {
+			cond.sp_max = std::atoi(ToString(val).c_str());
+		} else if (key == "defending") {
+			cond.defending = ParseTriBool(val);
+		} else if (key == "row") {
+			cond.row = ParseRowCondition(val);
+		}
+	};
+
+	auto apply_battle_field = [&](std::string_view key, std::string_view val, Associator& assoc) {
 		if (key == "id" || key == "rule_id") {
 			assoc.rule_id = ToString(val);
 		} else if (key == "enabled") {
@@ -908,39 +1874,69 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is) {
 			assoc.drawing_layer = std::atoi(ToString(val).c_str());
 		} else if (key == "actor_anim2_ids") {
 			ParseActorAnim2Field(val, assoc.actor_anim2_ids, assoc.any_actor_anim2);
-		} else if (key == "actor_ids") {
-			assoc.cond.actor_ids = ParseIntSet(val);
-		} else if (key == "switch_id") {
-			ParseNegatableId(val, assoc.cond.switch_id, assoc.cond.switch_value);
-		} else if (key == "switch_value") {
-			assoc.cond.switch_value = ParseBool(val, true);
-		} else if (key == "variable_id") {
-			assoc.cond.variable_id = std::atoi(ToString(val).c_str());
-		} else if (key == "variable_op") {
-			assoc.cond.variable_op = ParseVariableOp(val);
-		} else if (key == "variable_value") {
-			assoc.cond.variable_value = std::atoi(ToString(val).c_str());
-		} else if (key == "state_id") {
-			ParseNegatableId(val, assoc.cond.state_id, assoc.cond.has_state);
-		} else if (key == "has_state") {
-			assoc.cond.has_state = ParseBool(val, true);
-		} else if (key == "hp_min") {
-			assoc.cond.hp_min = std::atoi(ToString(val).c_str());
-		} else if (key == "hp_max") {
-			assoc.cond.hp_max = std::atoi(ToString(val).c_str());
-		} else if (key == "sp_min") {
-			assoc.cond.sp_min = std::atoi(ToString(val).c_str());
-		} else if (key == "sp_max") {
-			assoc.cond.sp_max = std::atoi(ToString(val).c_str());
-		} else if (key == "defending") {
-			assoc.cond.defending = ParseTriBool(val);
-		} else if (key == "row") {
-			assoc.cond.row = ParseRowCondition(val);
+		} else {
+			apply_condition_field(key, val, assoc.cond);
+		}
+	};
+
+	auto apply_charset_field = [&](std::string_view key, std::string_view val, CharsetAssociator& assoc) {
+		if (key == "id" || key == "rule_id") {
+			assoc.rule_id = ToString(val);
+		} else if (key == "enabled") {
+			assoc.enabled = ParseBool(val, true);
+		} else if (key == "target_ids") {
+			ParseCharsetTargets(val, assoc.target_ids, assoc.any_target, nullptr, nullptr);
+		} else if (key == "map_ids") {
+			assoc.map_ids = ParseIntSet(val);
+		} else if (key == "base_charsets") {
+			assoc.base_charsets = ParseBaseCharsets(val);
+		} else if (key == "equip_slot") {
+			assoc.equip_slot = ParseEquipSlot(val, true);
+		} else if (key == "item_ids") {
+			assoc.item_ids = ParseIntSet(val);
+		} else if (key == "layer_charset") {
+			assoc.layer_charset = ToString(val);
+		} else if (key == "layer_index") {
+			assoc.layer_index = std::atoi(ToString(val).c_str());
+		} else if (key == "folder") {
+			assoc.folder = NormalizeCharsetFolder(val);
+		} else if (key == "drawing_layer" || key == "drawing_layers") {
+			ParseDirectionLayers(val, assoc.drawing_layers, assoc.dir_enabled);
+		} else {
+			apply_condition_field(key, val, assoc.cond);
+		}
+	};
+
+	auto apply_face_field = [&](std::string_view key, std::string_view val, FaceAssociator& assoc) {
+		if (key == "id" || key == "rule_id") {
+			assoc.rule_id = ToString(val);
+		} else if (key == "enabled") {
+			assoc.enabled = ParseBool(val, true);
+		} else if (key == "context" || key == "ctx") {
+			assoc.context = ParseFaceContext(val);
+		} else if (key == "base_faces") {
+			assoc.base_faces = ParseBaseCharsets(val);
+		} else if (key == "equip_slot") {
+			assoc.equip_slot = ParseEquipSlot(val, true);
+		} else if (key == "item_ids") {
+			assoc.item_ids = ParseIntSet(val);
+		} else if (key == "layer_faceset" || key == "layer_face") {
+			assoc.layer_faceset = ToString(val);
+		} else if (key == "layer_index") {
+			assoc.layer_index = std::atoi(ToString(val).c_str());
+		} else if (key == "folder") {
+			assoc.folder = NormalizeFaceFolder(val);
+		} else if (key == "drawing_layer") {
+			assoc.drawing_layer = std::atoi(ToString(val).c_str());
+		} else if (key == "ignore_flip" || key == "no_flip") {
+			assoc.ignore_flip = ParseBool(val, true);
+		} else {
+			apply_condition_field(key, val, assoc.cond);
 		}
 	};
 
 	std::function<void(const XmlNode&)> process_node = [&](const XmlNode& node) {
-		if (node.name == "layer" || node.name == "rule" || node.name == "entry" || node.name == "associator") {
+		if (kind == ConfigKind::Main && (node.name == "layer" || node.name == "rule" || node.name == "entry" || node.name == "associator")) {
 			Associator assoc;
 			assoc.equip_slot = NONE_SLOT;
 			bool has_actor_anim2_field = false;
@@ -949,31 +1945,78 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is) {
 				if (attr.first == "actor_anim2_ids") {
 					has_actor_anim2_field = true;
 				}
-				apply_field(attr.first, attr.second, assoc);
+				apply_battle_field(attr.first, attr.second, assoc);
 			}
 			for (const auto& child : node.children) {
 				if (child.name == "conditions") {
 					for (const auto& cattr : child.attributes) {
-						apply_field(cattr.first, cattr.second, assoc);
+						apply_condition_field(cattr.first, cattr.second, assoc.cond);
 					}
 					for (const auto& cchild : child.children) {
-						apply_field(cchild.name, cchild.text, assoc);
+						apply_condition_field(cchild.name, cchild.text, assoc.cond);
 					}
 				} else {
 					if (child.name == "actor_anim2_ids") {
 						has_actor_anim2_field = true;
 					}
-					apply_field(child.name, child.text, assoc);
+					apply_battle_field(child.name, child.text, assoc);
 				}
 			}
 
 			if (!has_actor_anim2_field) {
 				assoc.any_actor_anim2 = true;
 			}
-
 			if (assoc.IsValid()) {
 				assoc.uid = next_uid++;
 				wardrobe.push_back(std::move(assoc));
+			}
+			return;
+		}
+
+		if ((kind == ConfigKind::Main || kind == ConfigKind::Charset) && (node.name == "charset" || node.name == "map_layer")) {
+			CharsetAssociator assoc;
+			for (const auto& attr : node.attributes) {
+				apply_charset_field(attr.first, attr.second, assoc);
+			}
+			for (const auto& child : node.children) {
+				if (child.name == "conditions") {
+					for (const auto& cattr : child.attributes) {
+						apply_condition_field(cattr.first, cattr.second, assoc.cond);
+					}
+					for (const auto& cchild : child.children) {
+						apply_condition_field(cchild.name, cchild.text, assoc.cond);
+					}
+				} else {
+					apply_charset_field(child.name, child.text, assoc);
+				}
+			}
+			if (assoc.IsValid()) {
+				assoc.uid = next_uid++;
+				charset_wardrobe.push_back(std::move(assoc));
+			}
+			return;
+		}
+
+		if ((kind == ConfigKind::Main || kind == ConfigKind::Face) && (node.name == "faceset" || node.name == "face")) {
+			FaceAssociator assoc;
+			for (const auto& attr : node.attributes) {
+				apply_face_field(attr.first, attr.second, assoc);
+			}
+			for (const auto& child : node.children) {
+				if (child.name == "conditions") {
+					for (const auto& cattr : child.attributes) {
+						apply_condition_field(cattr.first, cattr.second, assoc.cond);
+					}
+					for (const auto& cchild : child.children) {
+						apply_condition_field(cchild.name, cchild.text, assoc.cond);
+					}
+				} else {
+					apply_face_field(child.name, child.text, assoc);
+				}
+			}
+			if (assoc.IsValid()) {
+				assoc.uid = next_uid++;
+				face_wardrobe.push_back(std::move(assoc));
 			}
 			return;
 		}
@@ -993,9 +2036,39 @@ void DynRpg::WardrobePlugin::OnNewGame() {
 	actor_poses.clear();
 	last_signatures.clear();
 	asset_requests.clear();
+	character_bitmaps.clear();
+	last_charset_signatures.clear();
+	charset_asset_requests.clear();
+	BumpCharsetVersion();
+
 	active_config_file = default_config_file;
 	config_loaded = false;
 	LoadConfig(false);
+
+	auto has_default_file = [](std::initializer_list<std::string_view> candidates) {
+		auto fs = FileFinder::Game();
+		if (!fs) {
+			return false;
+		}
+		for (auto name : candidates) {
+			if (!fs.FindFile("DynPlugins", name).empty()) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	if (!default_charset_config_file.empty() || has_default_file({ "DynWardrobeCharset.json", "DynWardrobeCharset.xml", "DynWardrobeCharset.csv" })) {
+		active_charset_config_file = default_charset_config_file;
+		charset_config_loaded = false;
+		LoadCharsetConfig(false);
+	}
+
+	if (!default_face_config_file.empty() || has_default_file({ "DynWardrobeFace.json", "DynWardrobeFace.xml", "DynWardrobeFace.csv" })) {
+		active_face_config_file = default_face_config_file;
+		face_config_loaded = false;
+		LoadFaceConfig(false);
+	}
 }
 
 void DynRpg::WardrobePlugin::OnLoadGame() {
@@ -1003,9 +2076,39 @@ void DynRpg::WardrobePlugin::OnLoadGame() {
 	actor_poses.clear();
 	last_signatures.clear();
 	asset_requests.clear();
+	character_bitmaps.clear();
+	last_charset_signatures.clear();
+	charset_asset_requests.clear();
+	BumpCharsetVersion();
+
 	active_config_file = default_config_file;
 	config_loaded = false;
 	LoadConfig(false);
+
+	auto has_default_file = [](std::initializer_list<std::string_view> candidates) {
+		auto fs = FileFinder::Game();
+		if (!fs) {
+			return false;
+		}
+		for (auto name : candidates) {
+			if (!fs.FindFile("DynPlugins", name).empty()) {
+				return true;
+			}
+		}
+		return false;
+	};
+
+	if (!default_charset_config_file.empty() || has_default_file({ "DynWardrobeCharset.json", "DynWardrobeCharset.xml", "DynWardrobeCharset.csv" })) {
+		active_charset_config_file = default_charset_config_file;
+		charset_config_loaded = false;
+		LoadCharsetConfig(false);
+	}
+
+	if (!default_face_config_file.empty() || has_default_file({ "DynWardrobeFace.json", "DynWardrobeFace.xml", "DynWardrobeFace.csv" })) {
+		active_face_config_file = default_face_config_file;
+		face_config_loaded = false;
+		LoadFaceConfig(false);
+	}
 }
 
 DynRpg::WardrobePlugin::ActorSignature DynRpg::WardrobePlugin::ComputeActorSignature(const Game_Actor& actor) const {
@@ -1047,6 +2150,69 @@ bool DynRpg::WardrobePlugin::HasActiveSignatureChanged() const {
 	return false;
 }
 
+int DynRpg::WardrobePlugin::GetCharacterTargetId(const Game_Character& ch) const {
+	switch (ch.GetType()) {
+		case Game_Character::Player:
+			return Game_Character::CharPlayer;
+		case Game_Character::Vehicle:
+			return Game_Character::CharPlayer + static_cast<int>(static_cast<const Game_Vehicle&>(ch).GetVehicleType());
+		case Game_Character::Event:
+			return static_cast<const Game_Event&>(ch).GetId();
+	}
+	return 0;
+}
+
+DynRpg::WardrobePlugin::CharsetSignature DynRpg::WardrobePlugin::ComputeCharsetSignature(const Game_Character& ch, int target_id, int map_id, const Game_Actor* lead_actor) const {
+	CharsetSignature sig;
+	sig.map_id = map_id;
+	sig.base_name = ToString(ch.GetSpriteName());
+	sig.base_index = ch.GetSpriteIndex();
+	if (target_id == Game_Character::CharPlayer && lead_actor) {
+		sig.equipped = {
+			lead_actor->GetWeaponId(),
+			lead_actor->GetShieldId(),
+			lead_actor->GetArmorId(),
+			lead_actor->GetHelmetId(),
+			lead_actor->GetAccessoryId()
+		};
+	}
+	for (const auto& assoc : charset_wardrobe) {
+		if (assoc.MatchesCharacter(ch, target_id, map_id, lead_actor)) {
+			sig.active_uids.push_back(assoc.uid);
+		}
+	}
+	return sig;
+}
+
+bool DynRpg::WardrobePlugin::HasCharsetSignatureChanged() const {
+	if (Game_Map::GetMapId() != last_charset_map_id) {
+		return true;
+	}
+
+	const Game_Actor* lead_actor = Main_Data::game_party ? Main_Data::game_party->GetActor(0) : nullptr;
+	const int map_id = Game_Map::GetMapId();
+	size_t count = 0;
+	bool changed = false;
+
+	ForEachMapCharacter([&](const Game_Character& ch) {
+		if (changed || ch.GetTileId() != 0 || ch.GetSpriteName().empty()) {
+			return;
+		}
+		int target_id = GetCharacterTargetId(ch);
+		auto it = last_charset_signatures.find(target_id);
+		if (it == last_charset_signatures.end()) {
+			changed = true;
+			return;
+		}
+		++count;
+		if (ComputeCharsetSignature(ch, target_id, map_id, lead_actor) != it->second) {
+			changed = true;
+		}
+	});
+
+	return changed || count != last_charset_signatures.size();
+}
+
 void DynRpg::WardrobePlugin::OnFrame(Scene::SceneType scene) {
 	if (in_battle) {
 		if (scene != Scene::Battle) {
@@ -1062,6 +2228,12 @@ void DynRpg::WardrobePlugin::OnFrame(Scene::SceneType scene) {
 	} else if (scene == Scene::Battle) {
 		in_battle = true;
 		UpdateActors(false);
+	}
+
+	if (scene == Scene::Map && !config_load_pending && !charset_config_load_pending && charset_asset_requests.empty() && !charset_wardrobe.empty()) {
+		if (HasCharsetSignatureChanged()) {
+			UpdateCharacters(false);
+		}
 	}
 }
 
@@ -1184,6 +2356,246 @@ bool DynRpg::WardrobePlugin::HandleSetCommand(dyn_arg_list args) {
 	return true;
 }
 
+bool DynRpg::WardrobePlugin::HandleCharsetSetCommand(dyn_arg_list args, Game_Interpreter* interpreter) {
+	if (args.size() < 5) {
+		Output::Warning("dynwardrobe_charset_set: Expected at least 5 arguments");
+		return false;
+	}
+
+	CharsetAssociator assoc;
+	ParseCharsetTargets(args[0], assoc.target_ids, assoc.any_target, &instance, interpreter);
+	assoc.base_charsets = ParseBaseCharsets(args[1]);
+	assoc.layer_charset = ToString(StripQuotes(args[2]));
+	assoc.layer_index = std::atoi(ToString(StripQuotes(args[3])).c_str());
+	ParseDirectionLayers(args[4], assoc.drawing_layers, assoc.dir_enabled);
+
+	bool has_named_args = false;
+	for (size_t i = 5; i < args.size(); ++i) {
+		if (args[i].find('=') != std::string::npos) {
+			has_named_args = true;
+			break;
+		}
+	}
+
+	if (has_named_args) {
+		for (size_t i = 5; i < args.size(); ++i) {
+			std::string_view token = StripQuotes(args[i]);
+			auto eq_pos = token.find('=');
+			if (eq_pos == std::string_view::npos) {
+				continue;
+			}
+			std::string key = Utils::LowerCase(Utils::TrimWhitespace(token.substr(0, eq_pos)));
+			std::string_view val = Utils::TrimWhitespace(token.substr(eq_pos + 1));
+
+			if (key == "id" || key == "rule_id") {
+				assoc.rule_id = ToString(val);
+			} else if (key == "folder") {
+				assoc.folder = NormalizeCharsetFolder(val);
+			} else if (key == "maps" || key == "map_ids") {
+				assoc.map_ids = ParseIntSet(val);
+			} else if (key == "slot" || key == "equip_slot") {
+				assoc.equip_slot = ParseEquipSlot(val, true);
+			} else if (key == "items" || key == "item_ids") {
+				assoc.item_ids = ParseIntSet(val);
+			} else if (key == "actors" || key == "actor_ids") {
+				assoc.cond.actor_ids = ParseIntSet(val);
+			} else if (key == "switch" || key == "switch_id") {
+				ParseNegatableId(val, assoc.cond.switch_id, assoc.cond.switch_value);
+			} else if (key == "switch_val" || key == "switch_value") {
+				assoc.cond.switch_value = ParseBool(val, true);
+			} else if (key == "var" || key == "var_id" || key == "variable_id") {
+				assoc.cond.variable_id = std::atoi(ToString(val).c_str());
+			} else if (key == "var_op" || key == "variable_op") {
+				assoc.cond.variable_op = ParseVariableOp(val);
+			} else if (key == "var_val" || key == "var_value" || key == "variable_value") {
+				assoc.cond.variable_value = std::atoi(ToString(val).c_str());
+			} else if (key == "state" || key == "state_id") {
+				ParseNegatableId(val, assoc.cond.state_id, assoc.cond.has_state);
+			} else if (key == "has_state") {
+				assoc.cond.has_state = ParseBool(val, true);
+			} else if (key == "hp_min") {
+				assoc.cond.hp_min = std::atoi(ToString(val).c_str());
+			} else if (key == "hp_max") {
+				assoc.cond.hp_max = std::atoi(ToString(val).c_str());
+			} else if (key == "sp_min") {
+				assoc.cond.sp_min = std::atoi(ToString(val).c_str());
+			} else if (key == "sp_max") {
+				assoc.cond.sp_max = std::atoi(ToString(val).c_str());
+			} else if (key == "row") {
+				assoc.cond.row = ParseRowCondition(val);
+			} else if (key == "enabled") {
+				assoc.enabled = ParseBool(val, true);
+			}
+		}
+	} else {
+		if (args.size() > 5) {
+			assoc.item_ids = ParseIntSet(args[5]);
+		}
+		if (args.size() > 6) {
+			assoc.equip_slot = ParseEquipSlot(args[6], true);
+		}
+		if (args.size() > 7) {
+			assoc.rule_id = ToString(StripQuotes(args[7]));
+		}
+		if (args.size() > 8 && !Utils::TrimWhitespace(args[8]).empty()) {
+			assoc.folder = NormalizeCharsetFolder(args[8]);
+		}
+		if (args.size() > 9) {
+			assoc.map_ids = ParseIntSet(args[9]);
+		}
+		if (args.size() > 10) {
+			assoc.cond.actor_ids = ParseIntSet(args[10]);
+		}
+		if (args.size() > 11) {
+			ParseNegatableId(args[11], assoc.cond.switch_id, assoc.cond.switch_value);
+		}
+		if (args.size() > 12) {
+			assoc.cond.variable_id = std::atoi(ToString(StripQuotes(args[12])).c_str());
+		}
+		if (args.size() > 13) {
+			assoc.cond.variable_op = ParseVariableOp(args[13]);
+		}
+		if (args.size() > 14) {
+			assoc.cond.variable_value = std::atoi(ToString(StripQuotes(args[14])).c_str());
+		}
+		if (args.size() > 15) {
+			ParseNegatableId(args[15], assoc.cond.state_id, assoc.cond.has_state);
+		}
+		if (args.size() > 16) {
+			assoc.enabled = ParseBool(args[16], true);
+		}
+	}
+
+	if (!assoc.IsValid()) {
+		Output::Warning("dynwardrobe_charset_set: Invalid charset parameters");
+		return false;
+	}
+
+	UpsertCharsetRule(std::move(assoc));
+	return true;
+}
+
+bool DynRpg::WardrobePlugin::HandleFaceSetCommand(dyn_arg_list args) {
+	if (args.size() < 4) {
+		Output::Warning("dynwardrobe_face_set: Expected at least 4 arguments");
+		return false;
+	}
+
+	FaceAssociator assoc;
+	assoc.base_faces = ParseBaseCharsets(args[0]);
+	assoc.layer_faceset = ToString(StripQuotes(args[1]));
+	assoc.layer_index = std::atoi(ToString(StripQuotes(args[2])).c_str());
+	assoc.drawing_layer = std::atoi(ToString(StripQuotes(args[3])).c_str());
+
+	bool has_named_args = false;
+	for (size_t i = 4; i < args.size(); ++i) {
+		if (args[i].find('=') != std::string::npos) {
+			has_named_args = true;
+			break;
+		}
+	}
+
+	if (has_named_args) {
+		for (size_t i = 4; i < args.size(); ++i) {
+			std::string_view token = StripQuotes(args[i]);
+			auto eq_pos = token.find('=');
+			if (eq_pos == std::string_view::npos) {
+				continue;
+			}
+			std::string key = Utils::LowerCase(Utils::TrimWhitespace(token.substr(0, eq_pos)));
+			std::string_view val = Utils::TrimWhitespace(token.substr(eq_pos + 1));
+
+			if (key == "id" || key == "rule_id") {
+				assoc.rule_id = ToString(val);
+			} else if (key == "folder") {
+				assoc.folder = NormalizeFaceFolder(val);
+			} else if (key == "context" || key == "ctx") {
+				assoc.context = ParseFaceContext(val);
+			} else if (key == "ignore_flip" || key == "no_flip") {
+				assoc.ignore_flip = ParseBool(val, true);
+			} else if (key == "slot" || key == "equip_slot") {
+				assoc.equip_slot = ParseEquipSlot(val, true);
+			} else if (key == "items" || key == "item_ids") {
+				assoc.item_ids = ParseIntSet(val);
+			} else if (key == "actors" || key == "actor_ids") {
+				assoc.cond.actor_ids = ParseIntSet(val);
+			} else if (key == "switch" || key == "switch_id") {
+				ParseNegatableId(val, assoc.cond.switch_id, assoc.cond.switch_value);
+			} else if (key == "switch_val" || key == "switch_value") {
+				assoc.cond.switch_value = ParseBool(val, true);
+			} else if (key == "var" || key == "var_id" || key == "variable_id") {
+				assoc.cond.variable_id = std::atoi(ToString(val).c_str());
+			} else if (key == "var_op" || key == "variable_op") {
+				assoc.cond.variable_op = ParseVariableOp(val);
+			} else if (key == "var_val" || key == "var_value" || key == "variable_value") {
+				assoc.cond.variable_value = std::atoi(ToString(val).c_str());
+			} else if (key == "state" || key == "state_id") {
+				ParseNegatableId(val, assoc.cond.state_id, assoc.cond.has_state);
+			} else if (key == "has_state") {
+				assoc.cond.has_state = ParseBool(val, true);
+			} else if (key == "hp_min") {
+				assoc.cond.hp_min = std::atoi(ToString(val).c_str());
+			} else if (key == "hp_max") {
+				assoc.cond.hp_max = std::atoi(ToString(val).c_str());
+			} else if (key == "sp_min") {
+				assoc.cond.sp_min = std::atoi(ToString(val).c_str());
+			} else if (key == "sp_max") {
+				assoc.cond.sp_max = std::atoi(ToString(val).c_str());
+			} else if (key == "enabled") {
+				assoc.enabled = ParseBool(val, true);
+			}
+		}
+	} else {
+		if (args.size() > 4) {
+			assoc.item_ids = ParseIntSet(args[4]);
+		}
+		if (args.size() > 5) {
+			assoc.equip_slot = ParseEquipSlot(args[5], true);
+		}
+		if (args.size() > 6) {
+			assoc.ignore_flip = ParseBool(args[6], false);
+		}
+		if (args.size() > 7) {
+			assoc.rule_id = ToString(StripQuotes(args[7]));
+		}
+		if (args.size() > 8 && !Utils::TrimWhitespace(args[8]).empty()) {
+			assoc.folder = NormalizeFaceFolder(args[8]);
+		}
+		if (args.size() > 9) {
+			assoc.context = ParseFaceContext(args[9]);
+		}
+		if (args.size() > 10) {
+			assoc.cond.actor_ids = ParseIntSet(args[10]);
+		}
+		if (args.size() > 11) {
+			ParseNegatableId(args[11], assoc.cond.switch_id, assoc.cond.switch_value);
+		}
+		if (args.size() > 12) {
+			assoc.cond.variable_id = std::atoi(ToString(StripQuotes(args[12])).c_str());
+		}
+		if (args.size() > 13) {
+			assoc.cond.variable_op = ParseVariableOp(args[13]);
+		}
+		if (args.size() > 14) {
+			assoc.cond.variable_value = std::atoi(ToString(StripQuotes(args[14])).c_str());
+		}
+		if (args.size() > 15) {
+			ParseNegatableId(args[15], assoc.cond.state_id, assoc.cond.has_state);
+		}
+		if (args.size() > 16) {
+			assoc.enabled = ParseBool(args[16], true);
+		}
+	}
+
+	if (!assoc.IsValid()) {
+		Output::Warning("dynwardrobe_face_set: Invalid face parameters");
+		return false;
+	}
+
+	UpsertFaceRule(std::move(assoc));
+	return true;
+}
+
 bool DynRpg::WardrobePlugin::RemoveRules(dyn_arg_list args) {
 	if (args.empty()) {
 		return false;
@@ -1223,9 +2635,80 @@ bool DynRpg::WardrobePlugin::RemoveRules(dyn_arg_list args) {
 	return wardrobe.size() != before;
 }
 
-bool DynRpg::WardrobePlugin::Invoke(std::string_view func, dyn_arg_list args, bool& do_yield, Game_Interpreter*) {
+bool DynRpg::WardrobePlugin::RemoveCharsetRules(dyn_arg_list args, Game_Interpreter* interpreter) {
+	if (args.empty()) {
+		return false;
+	}
+
+	size_t before = charset_wardrobe.size();
+	if (args.size() == 1) {
+		std::string_view id = StripQuotes(args[0]);
+		charset_wardrobe.erase(std::remove_if(charset_wardrobe.begin(), charset_wardrobe.end(), [&](const CharsetAssociator& a) {
+			return !a.rule_id.empty() && a.rule_id == id;
+		}), charset_wardrobe.end());
+	} else if (args.size() >= 3) {
+		std::set<int> targets;
+		bool any_target = false;
+		ParseCharsetTargets(args[0], targets, any_target, &instance, interpreter);
+		std::string_view layer_cs = StripQuotes(args[1]);
+		bool any_idx = IsWildcardToken(args[2]);
+		int layer_idx = std::atoi(ToString(StripQuotes(args[2])).c_str());
+
+		charset_wardrobe.erase(std::remove_if(charset_wardrobe.begin(), charset_wardrobe.end(), [&](const CharsetAssociator& a) {
+			if (!any_target && (a.any_target || a.target_ids != targets)) {
+				return false;
+			}
+			if (!IsWildcardToken(layer_cs) && Utils::StrICmp(a.layer_charset, layer_cs) != 0) {
+				return false;
+			}
+			if (!any_idx && a.layer_index != layer_idx) {
+				return false;
+			}
+			return true;
+		}), charset_wardrobe.end());
+	}
+	return charset_wardrobe.size() != before;
+}
+
+bool DynRpg::WardrobePlugin::RemoveFaceRules(dyn_arg_list args) {
+	if (args.empty()) {
+		return false;
+	}
+
+	size_t before = face_wardrobe.size();
+	if (args.size() == 1) {
+		std::string_view id = StripQuotes(args[0]);
+		face_wardrobe.erase(std::remove_if(face_wardrobe.begin(), face_wardrobe.end(), [&](const FaceAssociator& a) {
+			return !a.rule_id.empty() && a.rule_id == id;
+		}), face_wardrobe.end());
+	} else if (args.size() >= 3) {
+		auto bases = ParseBaseCharsets(args[0]);
+		std::string_view layer_fs = StripQuotes(args[1]);
+		bool any_idx = IsWildcardToken(args[2]);
+		int layer_idx = std::atoi(ToString(StripQuotes(args[2])).c_str());
+
+		face_wardrobe.erase(std::remove_if(face_wardrobe.begin(), face_wardrobe.end(), [&](const FaceAssociator& a) {
+			if (!bases.empty() && a.base_faces != bases) {
+				return false;
+			}
+			if (!IsWildcardToken(layer_fs) && Utils::StrICmp(a.layer_faceset, layer_fs) != 0) {
+				return false;
+			}
+			if (!any_idx && a.layer_index != layer_idx) {
+				return false;
+			}
+			return true;
+		}), face_wardrobe.end());
+	}
+	return face_wardrobe.size() != before;
+}
+
+bool DynRpg::WardrobePlugin::Invoke(std::string_view func, dyn_arg_list args, bool& do_yield, Game_Interpreter* interpreter) {
 	if (func == "dynwardrobe_update") {
 		do_yield = !UpdateActors(true);
+		if (!UpdateCharacters(true)) {
+			do_yield = true;
+		}
 		return true;
 	}
 	if (func == "dynwardrobe_set") {
@@ -1261,6 +2744,68 @@ bool DynRpg::WardrobePlugin::Invoke(std::string_view func, dyn_arg_list args, bo
 		}
 		if (in_battle) {
 			do_yield = !UpdateActors(true);
+		}
+		if (!UpdateCharacters(true)) {
+			do_yield = true;
+		}
+		return true;
+	}
+	if (func == "dynwardrobe_charset_update") {
+		do_yield = !UpdateCharacters(true);
+		return true;
+	}
+	if (func == "dynwardrobe_charset_set") {
+		if (HandleCharsetSetCommand(args, interpreter)) {
+			do_yield = !UpdateCharacters(true);
+		}
+		return true;
+	}
+	if (func == "dynwardrobe_charset_remove") {
+		if (RemoveCharsetRules(args, interpreter)) {
+			do_yield = !UpdateCharacters(true);
+		}
+		return true;
+	}
+	if (func == "dynwardrobe_charset_clear") {
+		charset_wardrobe.clear();
+		UpdateCharacters(false);
+		return true;
+	}
+	if (func == "dynwardrobe_charset_load") {
+		if (args.empty()) {
+			Output::Warning("dynwardrobe_charset_load: Missing config file path");
+			return true;
+		}
+		active_charset_config_file = ToString(StripQuotes(args[0]));
+		charset_config_loaded = false;
+		if (!LoadCharsetConfig(true)) {
+			do_yield = true;
+			return true;
+		}
+		do_yield = !UpdateCharacters(true);
+		return true;
+	}
+	if (func == "dynwardrobe_face_set") {
+		HandleFaceSetCommand(args);
+		return true;
+	}
+	if (func == "dynwardrobe_face_remove") {
+		RemoveFaceRules(args);
+		return true;
+	}
+	if (func == "dynwardrobe_face_clear") {
+		face_wardrobe.clear();
+		return true;
+	}
+	if (func == "dynwardrobe_face_load") {
+		if (args.empty()) {
+			Output::Warning("dynwardrobe_face_load: Missing config file path");
+			return true;
+		}
+		active_face_config_file = ToString(StripQuotes(args[0]));
+		face_config_loaded = false;
+		if (!LoadFaceConfig(true)) {
+			do_yield = true;
 		}
 		return true;
 	}
@@ -1438,4 +2983,328 @@ const DynRpg::WardrobePlugin::PoseLayerList* DynRpg::WardrobePlugin::GetActorPos
 		return nullptr;
 	}
 	return &it->second[pose_index];
+}
+
+void DynRpg::WardrobePlugin::BumpCharsetVersion() {
+	++charset_version;
+}
+
+uint64_t DynRpg::WardrobePlugin::GetCharacterWardrobeVersion() const {
+	return charset_version;
+}
+
+bool DynRpg::WardrobePlugin::UpdateCharacters(bool allow_async_yield) {
+	if (!config_loaded && !LoadConfig(allow_async_yield)) {
+		return false;
+	}
+	if (!charset_config_loaded && !LoadCharsetConfig(allow_async_yield)) {
+		return false;
+	}
+
+	if (charset_wardrobe.empty() || Game_Map::GetMapId() <= 0) {
+		if (!character_bitmaps.empty()) {
+			character_bitmaps.clear();
+			last_charset_signatures.clear();
+			last_charset_map_id = Game_Map::GetMapId();
+			BumpCharsetVersion();
+		}
+		return true;
+	}
+
+	charset_asset_requests.clear();
+	std::vector<std::pair<std::string, std::string>> required_files;
+
+	const Game_Actor* lead_actor = Main_Data::game_party ? Main_Data::game_party->GetActor(0) : nullptr;
+	const int map_id = Game_Map::GetMapId();
+
+	ForEachMapCharacter([&](const Game_Character& ch) {
+		if (ch.GetTileId() != 0 || ch.GetSpriteName().empty()) {
+			return;
+		}
+		int target_id = GetCharacterTargetId(ch);
+		bool any_match = false;
+		for (const auto& assoc : charset_wardrobe) {
+			if (assoc.MatchesCharacter(ch, target_id, map_id, lead_actor)) {
+				required_files.emplace_back(assoc.folder, assoc.layer_charset);
+				any_match = true;
+			}
+		}
+		if (any_match) {
+			required_files.emplace_back("CharSet", ToString(ch.GetSpriteName()));
+		}
+	});
+
+	std::sort(required_files.begin(), required_files.end());
+	required_files.erase(std::unique(required_files.begin(), required_files.end()), required_files.end());
+
+	std::vector<FileRequestAsync*> pending_requests;
+	for (const auto& [folder, name] : required_files) {
+		auto* req = AsyncHandler::RequestFile(folder, name);
+		req->SetGraphicFile(true);
+		if (!req->IsReady()) {
+			if (allow_async_yield) {
+				req->SetImportantFile(true);
+			}
+			pending_requests.push_back(req);
+		}
+	}
+
+	if (!pending_requests.empty()) {
+		for (auto* req : pending_requests) {
+			charset_asset_requests.push_back(req->Bind([this](FileRequestResult*) {
+				if (!AsyncHandler::IsGraphicFilePending()) {
+					charset_asset_requests.clear();
+					BuildCharacterCharsets();
+				}
+			}));
+			req->Start();
+		}
+		return false;
+	}
+
+	BuildCharacterCharsets();
+	return true;
+}
+
+void DynRpg::WardrobePlugin::BuildCharacterCharsets() {
+	character_bitmaps.clear();
+	last_charset_signatures.clear();
+	last_charset_map_id = Game_Map::GetMapId();
+
+	if (charset_wardrobe.empty() || last_charset_map_id <= 0) {
+		BumpCharsetVersion();
+		return;
+	}
+
+	const Game_Actor* lead_actor = Main_Data::game_party ? Main_Data::game_party->GetActor(0) : nullptr;
+
+	ForEachMapCharacter([&](const Game_Character& ch) {
+		if (ch.GetTileId() != 0 || ch.GetSpriteName().empty()) {
+			return;
+		}
+		int target_id = GetCharacterTargetId(ch);
+		last_charset_signatures[target_id] = ComputeCharsetSignature(ch, target_id, last_charset_map_id, lead_actor);
+
+		std::vector<const CharsetAssociator*> matched;
+		for (const auto& assoc : charset_wardrobe) {
+			if (assoc.MatchesCharacter(ch, target_id, last_charset_map_id, lead_actor)) {
+				matched.push_back(&assoc);
+			}
+		}
+		if (matched.empty()) {
+			return;
+		}
+
+		BitmapRef base_bmp = Cache::Charset(ch.GetSpriteName());
+		if (!base_bmp) {
+			return;
+		}
+
+		Rect base_rect = Sprite_Character::GetCharacterRect(ch.GetSpriteName(), ch.GetSpriteIndex(), base_bmp->GetRect());
+		int slot_w = base_rect.width;
+		int slot_h = base_rect.height;
+		int row_h = slot_h / 4;
+		if (slot_w <= 0 || row_h <= 0) {
+			return;
+		}
+
+		BitmapRef dst = Bitmap::Create(slot_w, slot_h, true);
+		dst->Clear();
+
+		for (int d = 0; d < 4; ++d) {
+			std::vector<const CharsetAssociator*> dir_rules = matched;
+			std::stable_sort(dir_rules.begin(), dir_rules.end(), [d](const CharsetAssociator* a, const CharsetAssociator* b) {
+				return a->drawing_layers[d] < b->drawing_layers[d];
+			});
+
+			bool base_drawn = false;
+			for (const CharsetAssociator* rule : dir_rules) {
+				if (!base_drawn && rule->drawing_layers[d] >= 0) {
+					dst->Blit(0, d * row_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * row_h, slot_w, row_h), Opacity::Opaque());
+					base_drawn = true;
+				}
+				if (!rule->dir_enabled[d]) {
+					continue;
+				}
+
+				BitmapRef layer_bmp = (rule->folder == "Picture")
+					? Cache::Picture(rule->layer_charset, true)
+					: Cache::Charset(rule->layer_charset);
+				if (!layer_bmp) {
+					continue;
+				}
+
+				Rect layer_rect;
+				if (layer_bmp->GetWidth() <= slot_w && layer_bmp->GetHeight() <= slot_h) {
+					layer_rect = layer_bmp->GetRect();
+				} else {
+					layer_rect = Sprite_Character::GetCharacterRect(rule->layer_charset, rule->layer_index, layer_bmp->GetRect());
+				}
+
+				int src_row_h = layer_rect.height / 4;
+				int copy_w = std::min(slot_w, layer_rect.width);
+				int copy_h = std::min(row_h, src_row_h);
+				if (copy_w > 0 && copy_h > 0) {
+					dst->Blit(0, d * row_h, *layer_bmp, Rect(layer_rect.x, layer_rect.y + d * src_row_h, copy_w, copy_h), Opacity::Opaque());
+				}
+			}
+
+			if (!base_drawn) {
+				dst->Blit(0, d * row_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * row_h, slot_w, row_h), Opacity::Opaque());
+			}
+		}
+
+		character_bitmaps[target_id] = dst;
+	});
+
+	BumpCharsetVersion();
+}
+
+BitmapRef DynRpg::WardrobePlugin::GetCharacterCharsetBitmap(const Game_Character& character) {
+	if (charset_wardrobe.empty()) {
+		return {};
+	}
+	if (Game_Map::GetMapId() > 0 && Game_Map::GetMapId() != last_charset_map_id && !config_load_pending && !charset_config_load_pending) {
+		UpdateCharacters(false);
+	}
+	int target_id = GetCharacterTargetId(character);
+	auto it = character_bitmaps.find(target_id);
+	if (it == character_bitmaps.end()) {
+		return {};
+	}
+	return it->second;
+}
+
+void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::string face_name, int face_index, int cx, int cy, bool flip, std::vector<FaceAssociator> matched) const {
+	BitmapRef dst_contents = dst_weak.lock();
+	if (!dst_contents) {
+		return;
+	}
+
+	BitmapRef base_bmp = Cache::Faceset(face_name);
+	if (!base_bmp) {
+		return;
+	}
+
+	Rect base_src(0, 0, 48, 48);
+	if (base_bmp->GetWidth() > 48 || base_bmp->GetHeight() > 48) {
+		base_src.x = (face_index % 4) * 48;
+		base_src.y = (face_index / 4) * 48;
+	}
+
+	BitmapRef final_bmp = Bitmap::Create(48, 48, true);
+	BitmapRef flippable_bmp = Bitmap::Create(48, 48, true);
+	final_bmp->Clear();
+	flippable_bmp->Clear();
+
+	auto draw_layer = [](Bitmap& target, const FaceAssociator& rule) {
+		// Skip missing files rather than drawing a checkerboard
+		if (!FileFinder::OpenImage(rule.folder, rule.layer_faceset)) {
+			return;
+		}
+		BitmapRef layer_bmp = (rule.folder == "Picture")
+			? Cache::Picture(rule.layer_faceset, true)
+			: Cache::Faceset(rule.layer_faceset);
+		if (!layer_bmp) {
+			return;
+		}
+
+		Rect src_rect(0, 0, std::min(48, layer_bmp->GetWidth()), std::min(48, layer_bmp->GetHeight()));
+		if (layer_bmp->GetWidth() > 48 || layer_bmp->GetHeight() > 48) {
+			src_rect = Rect((rule.layer_index % 4) * 48, (rule.layer_index / 4) * 48, 48, 48);
+		}
+		target.Blit(0, 0, *layer_bmp, src_rect, Opacity::Opaque());
+	};
+
+	// 1. Background unflipped layers (ignore_flip == true && drawing_layer < 0)
+	for (const auto& rule : matched) {
+		if (rule.ignore_flip && rule.drawing_layer < 0) {
+			draw_layer(*final_bmp, rule);
+		}
+	}
+
+	// 2. Flippable layers + base face at drawing_layer >= 0
+	bool base_drawn = false;
+	for (const auto& rule : matched) {
+		if (!base_drawn && rule.drawing_layer >= 0) {
+			flippable_bmp->Blit(0, 0, *base_bmp, base_src, Opacity::Opaque());
+			base_drawn = true;
+		}
+		if (!rule.ignore_flip) {
+			draw_layer(*flippable_bmp, rule);
+		}
+	}
+	if (!base_drawn) {
+		flippable_bmp->Blit(0, 0, *base_bmp, base_src, Opacity::Opaque());
+	}
+
+	if (flip) {
+		flippable_bmp->Flip(true, false);
+	}
+	final_bmp->Blit(0, 0, *flippable_bmp, flippable_bmp->GetRect(), Opacity::Opaque());
+
+	// 3. Foreground unflipped layers (ignore_flip == true && drawing_layer >= 0, e.g. portrait frame)
+	for (const auto& rule : matched) {
+		if (rule.ignore_flip && rule.drawing_layer >= 0) {
+			draw_layer(*final_bmp, rule);
+		}
+	}
+
+	dst_contents->Blit(cx, cy, *final_bmp, final_bmp->GetRect(), Opacity::Opaque());
+}
+
+bool DynRpg::WardrobePlugin::TryDrawWardrobeFace(BitmapRef dst_contents, std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor, std::vector<FileRequestBinding>& out_bindings) {
+	if (!dst_contents || face_wardrobe.empty()) {
+		return false;
+	}
+
+	FaceContext active_ctx = FACE_CTX_MESSAGE;
+	if (actor) {
+		active_ctx = FACE_CTX_ACTOR;
+	} else if (Scene::instance && (Scene::instance->type == Scene::Save || Scene::instance->type == Scene::Load || Scene::instance->type == Scene::File)) {
+		active_ctx = FACE_CTX_SAVE;
+	}
+
+	std::vector<FaceAssociator> matched;
+	for (const auto& assoc : face_wardrobe) {
+		if (assoc.MatchesFace(face_name, face_index, active_ctx, actor)) {
+			matched.push_back(assoc);
+		}
+	}
+	if (matched.empty()) {
+		return false;
+	}
+
+	std::vector<FileRequestAsync*> pending_requests;
+	auto check_req = [&](std::string_view folder, std::string_view name) {
+		auto* req = AsyncHandler::RequestFile(folder, name);
+		req->SetGraphicFile(true);
+		if (!req->IsReady()) {
+			pending_requests.push_back(req);
+		}
+	};
+
+	check_req("FaceSet", face_name);
+	for (const auto& rule : matched) {
+		check_req(rule.folder, rule.layer_faceset);
+	}
+
+	std::weak_ptr<Bitmap> dst_weak = dst_contents;
+	std::string face_name_str = ToString(face_name);
+
+	if (!pending_requests.empty()) {
+		auto remaining = std::make_shared<size_t>(pending_requests.size());
+		for (auto* req : pending_requests) {
+			out_bindings.push_back(req->Bind([this, dst_weak, face_name_str, face_index, cx, cy, flip, matched, remaining](FileRequestResult*) {
+				if (--(*remaining) == 0) {
+					CompositeFace(dst_weak, face_name_str, face_index, cx, cy, flip, matched);
+				}
+			}));
+			req->Start();
+		}
+		return true;
+	}
+
+	CompositeFace(dst_weak, std::move(face_name_str), face_index, cx, cy, flip, std::move(matched));
+	return true;
 }

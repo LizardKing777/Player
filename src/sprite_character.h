@@ -95,6 +95,9 @@ private:
 	int y_offset = 0;
 	bool refresh_bitmap = false;
 
+	uint64_t wardrobe_version = 0;
+	bool using_wardrobe_charset = false;
+
 	void OnTileSpriteReady(FileRequestResult*);
 	void OnCharSpriteReady(FileRequestResult*);
 

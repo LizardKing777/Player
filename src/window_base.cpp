@@ -25,6 +25,9 @@
 #include "bitmap.h"
 #include "font.h"
 #include "player.h"
+#include "game_dynrpg.h"
+#include "main_data.h"
+#include "scene.h"
 
 Window_Base::Window_Base(int x, int y, int width, int height, Drawable::Flags flags)
 	: Window(flags)
@@ -106,8 +109,14 @@ void Window_Base::OnFaceReady(FileRequestResult* result, int face_index, int cx,
 
 // All these functions assume that the input is valid
 
-void Window_Base::DrawFace(std::string_view face_name, int face_index, int cx, int cy, bool flip) {
+void Window_Base::DrawFaceImpl(std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor) {
 	if (face_name.empty()) { return; }
+
+	if (Player::IsPatchDynRpg() && Main_Data::game_dynrpg) {
+		if (Main_Data::game_dynrpg->TryDrawWardrobeFace(contents, face_name, face_index, cx, cy, flip, actor, face_request_ids)) {
+			return;
+		}
+	}
 
 	FileRequestAsync* request = AsyncHandler::RequestFile("FaceSet", face_name);
 	request->SetGraphicFile(true);
@@ -115,8 +124,12 @@ void Window_Base::DrawFace(std::string_view face_name, int face_index, int cx, i
 	request->Start();
 }
 
+void Window_Base::DrawFace(std::string_view face_name, int face_index, int cx, int cy, bool flip) {
+	DrawFaceImpl(face_name, face_index, cx, cy, flip, nullptr);
+}
+
 void Window_Base::DrawActorFace(const Game_Actor& actor, int cx, int cy) {
-	DrawFace(actor.GetFaceName(), actor.GetFaceIndex(), cx, cy);
+	DrawFaceImpl(actor.GetFaceName(), actor.GetFaceIndex(), cx, cy, false, &actor);
 }
 
 void Window_Base::DrawActorName(const Game_Battler& actor, int cx, int cy) const {

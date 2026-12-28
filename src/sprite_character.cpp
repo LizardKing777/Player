@@ -22,6 +22,8 @@
 #include "bitmap.h"
 #include "output.h"
 #include "player.h"
+#include "game_dynrpg.h"
+#include "main_data.h"
 
 Sprite_Character::Sprite_Character(Game_Character* character, int x_offset, int y_offset) :
 	character(character),
@@ -57,6 +59,14 @@ void Sprite_Character::Draw(Bitmap &dst) {
 }
 
 void Sprite_Character::Update() {
+	if (Player::IsPatchDynRpg() && Main_Data::game_dynrpg && UsesCharset()) {
+		uint64_t ver = Main_Data::game_dynrpg->GetCharacterWardrobeVersion();
+		if (ver != wardrobe_version) {
+			wardrobe_version = ver;
+			refresh_bitmap = true;
+		}
+	}
+
 	if (tile_id != character->GetTileId() ||
 		character_name != character->GetSpriteName() ||
 		character_index != character->GetSpriteIndex() ||
@@ -66,8 +76,25 @@ void Sprite_Character::Update() {
 		character_name = character->GetSpriteName();
 		character_index = character->GetSpriteIndex();
 		refresh_bitmap = false;
+		using_wardrobe_charset = false;
 
 		if (UsesCharset()) {
+			if (Player::IsPatchDynRpg() && Main_Data::game_dynrpg) {
+				if (auto wardrobe_bmp = Main_Data::game_dynrpg->GetCharacterCharsetBitmap(*character)) {
+					request_id = {};
+					using_wardrobe_charset = true;
+					SetBitmap(wardrobe_bmp);
+					chara_width = wardrobe_bmp->GetWidth() / 3;
+					chara_height = wardrobe_bmp->GetHeight() / 4;
+					SetOx(chara_width / 2);
+					SetOy(chara_height);
+					SetSpriteRect(wardrobe_bmp->GetRect());
+					SetVisible(character->IsVisible());
+					SetZ(character->GetScreenZ(x_offset, y_offset));
+					return;
+				}
+			}
+
 			FileRequestAsync* char_request = AsyncHandler::RequestFile("CharSet", character_name);
 			char_request->SetGraphicFile(true);
 			request_id = char_request->Bind(&Sprite_Character::OnCharSpriteReady, this);

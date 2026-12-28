@@ -325,6 +325,46 @@ const std::vector<DynRpg::WardrobePoseLayer>* Game_DynRpg::GetActorPoseLayers(in
 	return nullptr;
 }
 
+BitmapRef Game_DynRpg::GetCharacterCharsetBitmap(const Game_Character& character) {
+	if (!Player::IsPatchDynRpg()) {
+		return {};
+	}
+	InitPlugins();
+	PluginCall call;
+	for (auto& plugin : plugins) {
+		if (auto bmp = plugin->GetCharacterCharsetBitmap(character)) {
+			return bmp;
+		}
+	}
+	return {};
+}
+
+uint64_t Game_DynRpg::GetCharacterWardrobeVersion() const {
+	if (!Player::IsPatchDynRpg() || !plugins_loaded) {
+		return 0;
+	}
+	for (const auto& plugin : plugins) {
+		if (uint64_t ver = plugin->GetCharacterWardrobeVersion()) {
+			return ver;
+		}
+	}
+	return 0;
+}
+
+bool Game_DynRpg::TryDrawWardrobeFace(BitmapRef dst_contents, std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor, std::vector<FileRequestBinding>& out_bindings) {
+	if (!Player::IsPatchDynRpg()) {
+		return false;
+	}
+	InitPlugins();
+	PluginCall call;
+	for (auto& plugin : plugins) {
+		if (plugin->TryDrawWardrobeFace(dst_contents, face_name, face_index, cx, cy, flip, actor, out_bindings)) {
+			return true;
+		}
+	}
+	return false;
+}
+
 void Game_DynRpg::OnFrame(Scene::SceneType scene) {
 	if (!Player::IsPatchDynRpg() || !Main_Data::game_variables) {
 		return;

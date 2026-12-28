@@ -84,6 +84,7 @@ public:
 	void UpdateMovement();
 
 protected:
+	void DrawFaceImpl(std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor);
 	void OnFaceReady(FileRequestResult* result, int face_index, int cx, int cy, bool flip);
 
 	std::vector<FileRequestBinding> face_request_ids;

@@ -26,6 +26,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include "async_handler.h"
 #include "bitmap.h"
 #include "output.h"
 #include "scene.h"
@@ -39,6 +40,8 @@ namespace lcf::rpg {
 
 class Bitmap;
 class DynRpgPlugin;
+class Game_Actor;
+class Game_Character;
 class Game_Interpreter;
 class Rect;
 
@@ -244,6 +247,10 @@ public:
 
 	const std::vector<DynRpg::WardrobePoseLayer>* GetActorPoseLayers(int actor_id, int pose_index);
 
+	BitmapRef GetCharacterCharsetBitmap(const Game_Character& character);
+	uint64_t GetCharacterWardrobeVersion() const;
+	bool TryDrawWardrobeFace(BitmapRef dst_contents, std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor, std::vector<FileRequestBinding>& out_bindings);
+
 	/**
 	 * DynRPG onEventCommand: called before each event command is executed.
 	 * Plugins (e.g. DynParams) may rewrite the command, like DynRPG plugins
@@ -343,6 +350,25 @@ public:
 		(void)pose_index;
 		return nullptr;
 	}
+	virtual BitmapRef GetCharacterCharsetBitmap(const Game_Character& character) {
+		(void)character;
+		return {};
+	}
+	virtual uint64_t GetCharacterWardrobeVersion() const {
+		return 0;
+	}
+	virtual bool TryDrawWardrobeFace(BitmapRef dst_contents, std::string_view face_name, int face_index, int cx, int cy, bool flip, const Game_Actor* actor, std::vector<FileRequestBinding>& out_bindings) {
+		(void)dst_contents;
+		(void)face_name;
+		(void)face_index;
+		(void)cx;
+		(void)cy;
+		(void)flip;
+		(void)actor;
+		(void)out_bindings;
+		return false;
+	}
+
 protected:
 	Game_DynRpg& instance;
 
