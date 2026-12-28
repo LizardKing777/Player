@@ -48,6 +48,36 @@ public:
 		SHIELD_SLOT
 	};
 
+	struct ActPalette {
+		std::array<uint8_t, 256 * 3> rgb = {};
+		bool loaded = false;
+	};
+
+	struct ColorMod {
+		enum Mode {
+			None,
+			Multiply,
+			Tone,
+			ActPaletteFile
+		};
+
+		Mode mode = None;
+		int r = 255;
+		int g = 255;
+		int b = 255;
+		int sat = 100;
+		int var_r = 0;
+		int var_g = 0;
+		int var_b = 0;
+		std::string act_filename;
+
+		bool IsActive() const {
+			return mode != None || var_r > 0 || var_g > 0 || var_b > 0 || !act_filename.empty();
+		}
+
+		void GetEffectiveRgb(int& out_r, int& out_g, int& out_b) const;
+	};
+
 	struct Condition {
 		std::set<int> actor_ids;
 		int switch_id = 0;
@@ -77,6 +107,7 @@ public:
 		std::set<int> actor_anim2_ids;
 		bool any_actor_anim2 = false;
 		std::set<int> item_ids;
+		ColorMod color;
 		Condition cond;
 
 		bool IsValid() const;
@@ -87,17 +118,18 @@ public:
 		uint64_t uid = 0;
 		std::string rule_id;
 		bool enabled = true;
-		std::set<int> target_ids; // 10001: Hero, 10002..10004: Vehicles, 1..N: Events
+		std::set<int> target_ids;
 		bool any_target = false;
 		std::set<int> map_ids;
-		std::vector<std::pair<std::string, int>> base_charsets; // name (lower), index (-1 = any)
+		std::vector<std::pair<std::string, int>> base_charsets;
 		EquipSlot equip_slot = NONE_SLOT;
 		std::set<int> item_ids;
 		std::string layer_charset;
 		int layer_index = 0;
-		std::string folder = "CharSet"; // "CharSet" or "Picture"
-		std::array<int, 4> drawing_layers = { 0, 0, 0, 0 }; // 0:Up, 1:Right, 2:Down, 3:Left
+		std::string folder = "CharSet";
+		std::array<int, 4> drawing_layers = { 0, 0, 0, 0 };
 		std::array<bool, 4> dir_enabled = { true, true, true, true };
+		ColorMod color;
 		Condition cond;
 
 		bool IsValid() const;
@@ -105,11 +137,11 @@ public:
 	};
 
 	enum FaceContext {
-		FACE_CTX_GAME = 0,    // Actor + Message (default; skips Save/Load slots)
-		FACE_CTX_ACTOR = 1,   // Menu, Status, Name, Battle Gauge
-		FACE_CTX_MESSAGE = 2, // Message Box, Shop
-		FACE_CTX_SAVE = 3,    // Save/Load slots only
-		FACE_CTX_ALL = 4      // Actor + Message + Save
+		FACE_CTX_GAME = 0,
+		FACE_CTX_ACTOR = 1,
+		FACE_CTX_MESSAGE = 2,
+		FACE_CTX_SAVE = 3,
+		FACE_CTX_ALL = 4
 	};
 
 	struct FaceAssociator {
@@ -117,14 +149,15 @@ public:
 		std::string rule_id;
 		bool enabled = true;
 		FaceContext context = FACE_CTX_GAME;
-		std::vector<std::pair<std::string, int>> base_faces; // name (lower), index (-1 = any)
+		std::vector<std::pair<std::string, int>> base_faces;
 		EquipSlot equip_slot = NONE_SLOT;
 		std::set<int> item_ids;
 		std::string layer_faceset;
 		int layer_index = 0;
-		std::string folder = "FaceSet"; // "FaceSet" or "Picture"
+		std::string folder = "FaceSet";
 		int drawing_layer = 0;
 		bool ignore_flip = false;
+		ColorMod color;
 		Condition cond;
 
 		bool IsValid() const;
@@ -172,7 +205,6 @@ private:
 		bool operator==(const CharsetSignature& rhs) const;
 		bool operator!=(const CharsetSignature& rhs) const { return !(*this == rhs); }
 	};
-
 	enum class ConfigKind {
 		Main,
 		Charset,
@@ -212,7 +244,7 @@ private:
 
 	bool UpdateActors(bool allow_async_yield);
 	void BuildActorPoses();
-	void AppendAnim2Layers(int anim2_id, bool is_base, std::array<PoseLayerList, num_actor_poses>& dst_poses);
+	void AppendAnim2Layers(int anim2_id, bool is_base, const ColorMod& color_mod, std::array<PoseLayerList, num_actor_poses>& dst_poses);
 	void RefreshBattleSprites();
 
 	bool UpdateCharacters(bool allow_async_yield);
@@ -228,6 +260,9 @@ private:
 	std::string default_face_config_file;
 	std::string active_face_config_file;
 	uint64_t next_uid = 1;
+
+	const ActPalette* GetOrLoadActPalette(std::string_view filename) const;
+	mutable std::unordered_map<std::string, ActPalette> act_cache;
 
 	std::vector<Associator> wardrobe;
 	std::unordered_map<int, std::array<PoseLayerList, num_actor_poses>> actor_poses;
