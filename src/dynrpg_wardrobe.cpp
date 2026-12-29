@@ -19,7 +19,8 @@
 // Extended for EasyRPG with AnimType_battle layers, JSON/XML support,
 // equipment-free layers, conditions, custom config paths, runtime commands,
 // map CharSet layering (Player, Vehicles, Events), FaceSet layering,
-// dynamic palette/tone tinting, .act palette file injection, and high-res portrait autoscaling.
+// dynamic palette/tone tinting, .act palette file injection, high-res portrait autoscaling,
+// and transform support (Angle, Offset, Scale).
 
 // Headers
 #include "dynrpg_wardrobe.h"
@@ -57,6 +58,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <functional>
 #include <tuple>
@@ -455,6 +457,20 @@ namespace {
 		} else if (key == "act" || key == "palette") {
 			color.mode = DynRpg::WardrobePlugin::ColorMod::ActPaletteFile;
 			color.act_filename = ToString(val);
+		} else if (key == "angle" || key == "rot" || key == "rotation") {
+			color.angle = std::atoi(ToString(val).c_str());
+		} else if (key == "offset_x" || key == "x_offset" || key == "dx") {
+			color.offset_x = std::atoi(ToString(val).c_str());
+		} else if (key == "offset_y" || key == "y_offset" || key == "dy") {
+			color.offset_y = std::atoi(ToString(val).c_str());
+		} else if (key == "scale_x" || key == "x_scale" || key == "width_scale") {
+			color.scale_x = std::atoi(ToString(val).c_str());
+		} else if (key == "scale_y" || key == "y_scale" || key == "height_scale") {
+			color.scale_y = std::atoi(ToString(val).c_str());
+		} else if (key == "scale" || key == "zoom") {
+			int sc = std::atoi(ToString(val).c_str());
+			color.scale_x = sc;
+			color.scale_y = sc;
 		}
 	}
 
@@ -486,98 +502,6 @@ namespace {
 			return Main_Data::game_party->GetActor(0);
 		}
 		return nullptr;
-	}
-
-	struct KeyColor {
-		bool enabled = false;
-		uint8_t r = 0;
-		uint8_t g = 0;
-		uint8_t b = 0;
-	};
-
-	BitmapRef ApplyColorMod(const Bitmap& src, const Rect& src_rect, const DynRpg::WardrobePlugin::ColorMod& mod, KeyColor key = {}, const DynRpg::WardrobePlugin::ActPalette* act = nullptr) {
-		if (src_rect.width <= 0 || src_rect.height <= 0 || !src.pixels()) {
-			return {};
-		}
-
-		BitmapRef out = Bitmap::Create(src_rect.width, src_rect.height, true);
-		if (!out || !out->pixels()) {
-			return {};
-		}
-		out->Clear();
-
-		int tr, tg, tb;
-		mod.GetEffectiveRgb(tr, tg, tb);
-
-		const auto* src_bytes = reinterpret_cast<const uint8_t*>(src.pixels());
-		auto* dst_bytes = reinterpret_cast<uint8_t*>(out->pixels());
-		const int src_pitch = src.pitch();
-		const int dst_pitch = out->pitch();
-
-		for (int y = 0; y < src_rect.height; ++y) {
-			const uint8_t* sp = src_bytes + (src_rect.y + y) * src_pitch + (src_rect.x * 4);
-			uint8_t* dp = dst_bytes + (y * dst_pitch);
-
-			for (int x = 0; x < src_rect.width; ++x) {
-				uint8_t b = sp[0];
-				uint8_t g = sp[1];
-				uint8_t r = sp[2];
-				uint8_t a = sp[3];
-
-				// Skip completely transparent pixels
-				if (a == 0) {
-					dp[0] = dp[1] = dp[2] = dp[3] = 0;
-					sp += 4;
-					dp += 4;
-					continue;
-				}
-
-				// Check chroma-key (e.g. bright green #00FF00 background)
-				if (key.enabled && r == key.r && g == key.g && b == key.b) {
-					dp[0] = dp[1] = dp[2] = dp[3] = 0;
-					sp += 4;
-					dp += 4;
-					continue;
-				}
-
-				if (mod.mode == DynRpg::WardrobePlugin::ColorMod::ActPaletteFile && act && act->loaded) {
-					uint8_t idx = static_cast<uint8_t>((r * 299 + g * 587 + b * 114) / 1000);
-					if (idx == 0) {
-						dp[0] = dp[1] = dp[2] = dp[3] = 0;
-					} else {
-						dp[0] = act->rgb[idx * 3 + 2];
-						dp[1] = act->rgb[idx * 3 + 1];
-						dp[2] = act->rgb[idx * 3 + 0];
-						dp[3] = a;
-					}
-				} else if (mod.mode == DynRpg::WardrobePlugin::ColorMod::Multiply) {
-					dp[0] = static_cast<uint8_t>(std::clamp((b * tb) / 255, 0, 255));
-					dp[1] = static_cast<uint8_t>(std::clamp((g * tg) / 255, 0, 255));
-					dp[2] = static_cast<uint8_t>(std::clamp((r * tr) / 255, 0, 255));
-					dp[3] = a;
-				} else if (mod.mode == DynRpg::WardrobePlugin::ColorMod::Tone) {
-					int gray = (r * 299 + g * 587 + b * 114) / 1000;
-					int r_sat = gray + ((r - gray) * mod.sat) / 100;
-					int g_sat = gray + ((g - gray) * mod.sat) / 100;
-					int b_sat = gray + ((b - gray) * mod.sat) / 100;
-
-					dp[0] = static_cast<uint8_t>(std::clamp((b_sat * tb) / 100, 0, 255));
-					dp[1] = static_cast<uint8_t>(std::clamp((g_sat * tg) / 100, 0, 255));
-					dp[2] = static_cast<uint8_t>(std::clamp((r_sat * tr) / 100, 0, 255));
-					dp[3] = a;
-				} else {
-					dp[0] = b;
-					dp[1] = g;
-					dp[2] = r;
-					dp[3] = a;
-				}
-
-				sp += 4;
-				dp += 4;
-			}
-		}
-
-		return out;
 	}
 
 	struct XmlNode {
@@ -748,6 +672,113 @@ void DynRpg::WardrobePlugin::ColorMod::GetEffectiveRgb(int& out_r, int& out_g, i
 	out_b = (var_b > 0 && Main_Data::game_variables) ? Main_Data::game_variables->Get(var_b) : b;
 }
 
+BitmapRef DynRpg::WardrobePlugin::ApplyTransformAndColor(const Bitmap& src, const Rect& src_rect, const ColorMod& mod, bool has_key, uint8_t key_r, uint8_t key_g, uint8_t key_b, const ActPalette* act) {
+	if (src_rect.width <= 0 || src_rect.height <= 0 || !src.pixels()) {
+		return {};
+	}
+
+	int target_w = src_rect.width;
+	int target_h = src_rect.height;
+
+	if (mod.scale_x != 100 && mod.scale_x > 0) {
+		target_w = std::max(1, (target_w * mod.scale_x) / 100);
+	}
+	if (mod.scale_y != 100 && mod.scale_y > 0) {
+		target_h = std::max(1, (target_h * mod.scale_y) / 100);
+	}
+
+	BitmapRef out = Bitmap::Create(target_w, target_h, true);
+	if (!out || !out->pixels()) {
+		return {};
+	}
+	out->Clear();
+
+	int tr, tg, tb;
+	mod.GetEffectiveRgb(tr, tg, tb);
+
+	const auto* src_bytes = reinterpret_cast<const uint8_t*>(src.pixels());
+	auto* dst_bytes = reinterpret_cast<uint8_t*>(out->pixels());
+	const int src_pitch = src.pitch();
+	const int dst_pitch = out->pitch();
+
+	double rad = (mod.angle % 360) * 3.14159265358979323846 / 180.0;
+	double cos_a = std::cos(rad);
+	double sin_a = std::sin(rad);
+	double cx_src = src_rect.width / 2.0;
+	double cy_src = src_rect.height / 2.0;
+	double cx_dst = target_w / 2.0;
+	double cy_dst = target_h / 2.0;
+
+	for (int dy = 0; dy < target_h; ++dy) {
+		uint8_t* dp = dst_bytes + (dy * dst_pitch);
+		double yy = dy - cy_dst;
+
+		for (int dx = 0; dx < target_w; ++dx) {
+			double xx = dx - cx_dst;
+
+			double sx = (cos_a * xx + sin_a * yy) + cx_src;
+			double sy = (-sin_a * xx + cos_a * yy) + cy_src;
+
+			int ix = static_cast<int>(std::round(sx));
+			int iy = static_cast<int>(std::round(sy));
+
+			if (ix < 0 || ix >= src_rect.width || iy < 0 || iy >= src_rect.height) {
+				dp[0] = dp[1] = dp[2] = dp[3] = 0;
+				dp += 4;
+				continue;
+			}
+
+			const uint8_t* sp = src_bytes + (src_rect.y + iy) * src_pitch + ((src_rect.x + ix) * 4);
+			uint8_t b = sp[0];
+			uint8_t g = sp[1];
+			uint8_t r = sp[2];
+			uint8_t a = sp[3];
+
+			if (a == 0 || (has_key && r == key_r && g == key_g && b == key_b)) {
+				dp[0] = dp[1] = dp[2] = dp[3] = 0;
+				dp += 4;
+				continue;
+			}
+
+			if (mod.mode == ColorMod::ActPaletteFile && act && act->loaded) {
+				uint8_t idx = static_cast<uint8_t>((r * 299 + g * 587 + b * 114) / 1000);
+				if (idx == 0) {
+					dp[0] = dp[1] = dp[2] = dp[3] = 0;
+				} else {
+					dp[0] = act->rgb[idx * 3 + 2];
+					dp[1] = act->rgb[idx * 3 + 1];
+					dp[2] = act->rgb[idx * 3 + 0];
+					dp[3] = a;
+				}
+			} else if (mod.mode == ColorMod::Multiply) {
+				dp[0] = static_cast<uint8_t>(std::clamp((b * tb) / 255, 0, 255));
+				dp[1] = static_cast<uint8_t>(std::clamp((g * tg) / 255, 0, 255));
+				dp[2] = static_cast<uint8_t>(std::clamp((r * tr) / 255, 0, 255));
+				dp[3] = a;
+			} else if (mod.mode == ColorMod::Tone) {
+				int gray = (r * 299 + g * 587 + b * 114) / 1000;
+				int r_sat = gray + ((r - gray) * mod.sat) / 100;
+				int g_sat = gray + ((g - gray) * mod.sat) / 100;
+				int b_sat = gray + ((b - gray) * mod.sat) / 100;
+
+				dp[0] = static_cast<uint8_t>(std::clamp((b_sat * tb) / 100, 0, 255));
+				dp[1] = static_cast<uint8_t>(std::clamp((g_sat * tg) / 100, 0, 255));
+				dp[2] = static_cast<uint8_t>(std::clamp((r_sat * tr) / 100, 0, 255));
+				dp[3] = a;
+			} else {
+				dp[0] = b;
+				dp[1] = g;
+				dp[2] = r;
+				dp[3] = a;
+			}
+
+			dp += 4;
+		}
+	}
+
+	return out;
+}
+
 const DynRpg::WardrobePlugin::ActPalette* DynRpg::WardrobePlugin::GetOrLoadActPalette(std::string_view filename) const {
 	std::string clean_name = ToString(StripQuotes(filename));
 	if (clean_name.empty()) {
@@ -778,7 +809,7 @@ const DynRpg::WardrobePlugin::ActPalette* DynRpg::WardrobePlugin::GetOrLoadActPa
 	}
 
 	if (!is) {
-		Output::Warning("DynWardrobe: Could not open palette file {}", path);
+		Output::Debug("DynWardrobe: Could not open palette file {}", path);
 		act_cache[clean_name] = pal;
 		return nullptr;
 	}
@@ -1169,7 +1200,7 @@ bool DynRpg::WardrobePlugin::LoadConfig(bool allow_async_yield) {
 			face_wardrobe.clear();
 			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 			if (!is) {
-				Output::Warning("DynWardrobe: Could not open {}", target_path);
+				Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 			} else {
 				ParseConfigStream(is, target_path, ConfigKind::Main);
 			}
@@ -1190,7 +1221,7 @@ bool DynRpg::WardrobePlugin::LoadConfig(bool allow_async_yield) {
 	face_wardrobe.clear();
 	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 	if (!is) {
-		Output::Warning("DynWardrobe: Could not open {}", target_path);
+		Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 	} else {
 		ParseConfigStream(is, target_path, ConfigKind::Main);
 	}
@@ -1216,7 +1247,7 @@ bool DynRpg::WardrobePlugin::LoadCharsetConfig(bool allow_async_yield) {
 			charset_wardrobe.clear();
 			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 			if (!is) {
-				Output::Warning("DynWardrobe: Could not open {}", target_path);
+				Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 			} else {
 				ParseConfigStream(is, target_path, ConfigKind::Charset);
 			}
@@ -1231,7 +1262,7 @@ bool DynRpg::WardrobePlugin::LoadCharsetConfig(bool allow_async_yield) {
 	charset_wardrobe.clear();
 	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 	if (!is) {
-		Output::Warning("DynWardrobe: Could not open {}", target_path);
+		Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 	} else {
 		ParseConfigStream(is, target_path, ConfigKind::Charset);
 	}
@@ -1257,7 +1288,7 @@ bool DynRpg::WardrobePlugin::LoadFaceConfig(bool allow_async_yield) {
 			face_wardrobe.clear();
 			auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 			if (!is) {
-				Output::Warning("DynWardrobe: Could not open {}", target_path);
+				Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 			} else {
 				ParseConfigStream(is, target_path, ConfigKind::Face);
 			}
@@ -1271,7 +1302,7 @@ bool DynRpg::WardrobePlugin::LoadFaceConfig(bool allow_async_yield) {
 	face_wardrobe.clear();
 	auto is = FileFinder::Game() ? FileFinder::Game().OpenInputStream(target_path) : Filesystem_Stream::InputStream();
 	if (!is) {
-		Output::Warning("DynWardrobe: Could not open {}", target_path);
+		Output::Debug("DynWardrobe: No config file found at {} (using defaults/comments)", target_path);
 	} else {
 		ParseConfigStream(is, target_path, ConfigKind::Face);
 	}
@@ -1723,6 +1754,26 @@ void DynRpg::WardrobePlugin::ParseJson(Filesystem_Stream::InputStream& is, Confi
 		if (obj.contains("color_vars") && obj["color_vars"].is_string()) {
 			ParseColorModToken("color_vars", obj["color_vars"].get<std::string>(), color);
 		}
+		if (obj.contains("angle") && obj["angle"].is_number_integer()) {
+			color.angle = obj["angle"].get<int>();
+		}
+		if (obj.contains("offset_x") && obj["offset_x"].is_number_integer()) {
+			color.offset_x = obj["offset_x"].get<int>();
+		}
+		if (obj.contains("offset_y") && obj["offset_y"].is_number_integer()) {
+			color.offset_y = obj["offset_y"].get<int>();
+		}
+		if (obj.contains("scale_x") && obj["scale_x"].is_number_integer()) {
+			color.scale_x = obj["scale_x"].get<int>();
+		}
+		if (obj.contains("scale_y") && obj["scale_y"].is_number_integer()) {
+			color.scale_y = obj["scale_y"].get<int>();
+		}
+		if (obj.contains("scale") && obj["scale"].is_number_integer()) {
+			int sc = obj["scale"].get<int>();
+			color.scale_x = sc;
+			color.scale_y = sc;
+		}
 		if (obj.contains("r") && obj["r"].is_number_integer()) {
 			color.r = obj["r"].get<int>();
 		}
@@ -2083,6 +2134,20 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is, Config
 			color.var_g = std::atoi(ToString(val).c_str());
 		} else if (key == "var_b") {
 			color.var_b = std::atoi(ToString(val).c_str());
+		} else if (key == "angle" || key == "rot") {
+			color.angle = std::atoi(ToString(val).c_str());
+		} else if (key == "offset_x" || key == "x_offset") {
+			color.offset_x = std::atoi(ToString(val).c_str());
+		} else if (key == "offset_y" || key == "y_offset") {
+			color.offset_y = std::atoi(ToString(val).c_str());
+		} else if (key == "scale_x" || key == "x_scale") {
+			color.scale_x = std::atoi(ToString(val).c_str());
+		} else if (key == "scale_y" || key == "y_scale") {
+			color.scale_y = std::atoi(ToString(val).c_str());
+		} else if (key == "scale" || key == "zoom") {
+			int sc = std::atoi(ToString(val).c_str());
+			color.scale_x = sc;
+			color.scale_y = sc;
 		}
 	};
 
@@ -2133,7 +2198,7 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is, Config
 			assoc.drawing_layer = std::atoi(ToString(val).c_str());
 		} else if (key == "actor_anim2_ids") {
 			ParseActorAnim2Field(val, assoc.actor_anim2_ids, assoc.any_actor_anim2);
-		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
+		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
 			apply_color_field(key, val, assoc.color);
 		} else {
 			apply_condition_field(key, val, assoc.cond);
@@ -2163,7 +2228,7 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is, Config
 			assoc.folder = NormalizeCharsetFolder(val);
 		} else if (key == "drawing_layer" || key == "drawing_layers") {
 			ParseDirectionLayers(val, assoc.drawing_layers, assoc.dir_enabled);
-		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
+		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
 			apply_color_field(key, val, assoc.color);
 		} else {
 			apply_condition_field(key, val, assoc.cond);
@@ -2193,7 +2258,7 @@ void DynRpg::WardrobePlugin::ParseXml(Filesystem_Stream::InputStream& is, Config
 			assoc.drawing_layer = std::atoi(ToString(val).c_str());
 		} else if (key == "ignore_flip" || key == "no_flip") {
 			assoc.ignore_flip = ParseBool(val, true);
-		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
+		} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom" || key == "r" || key == "g" || key == "b" || key == "sat" || key == "var_r" || key == "var_g" || key == "var_b") {
 			apply_color_field(key, val, assoc.color);
 		} else {
 			apply_condition_field(key, val, assoc.cond);
@@ -2537,7 +2602,7 @@ bool DynRpg::WardrobePlugin::HandleSetCommand(dyn_arg_list args) {
 
 			if (key == "id" || key == "rule_id") {
 				assoc.rule_id = ToString(val);
-			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette") {
+			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom") {
 				ParseColorModToken(key, val, assoc.color);
 			} else if (key == "actors" || key == "actor_ids") {
 				assoc.cond.actor_ids = ParseIntSet(val);
@@ -2658,7 +2723,7 @@ bool DynRpg::WardrobePlugin::HandleCharsetSetCommand(dyn_arg_list args, Game_Int
 
 			if (key == "id" || key == "rule_id") {
 				assoc.rule_id = ToString(val);
-			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette") {
+			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom") {
 				ParseColorModToken(key, val, assoc.color);
 			} else if (key == "folder") {
 				assoc.folder = NormalizeCharsetFolder(val);
@@ -2778,7 +2843,7 @@ bool DynRpg::WardrobePlugin::HandleFaceSetCommand(dyn_arg_list args) {
 
 			if (key == "id" || key == "rule_id") {
 				assoc.rule_id = ToString(val);
-			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette") {
+			} else if (key == "color" || key == "tint" || key == "tone" || key == "color_vars" || key == "tone_vars" || key == "act" || key == "palette" || key == "angle" || key == "rot" || key == "offset_x" || key == "offset_y" || key == "scale_x" || key == "scale_y" || key == "scale" || key == "zoom") {
 				ParseColorModToken(key, val, assoc.color);
 			} else if (key == "folder") {
 				assoc.folder = NormalizeFaceFolder(val);
@@ -3234,9 +3299,9 @@ void DynRpg::WardrobePlugin::AppendAnim2Layers(int anim2_id, bool is_base, const
 			Rect src_rect(0, pose.battler_index * pose_height, pose_width, pose_height);
 			if (color_mod.IsActive()) {
 				const ActPalette* pal = (color_mod.mode == ColorMod::ActPaletteFile) ? GetOrLoadActPalette(color_mod.act_filename) : nullptr;
-				BitmapRef tinted = ApplyColorMod(*src_bitmap, src_rect, color_mod, {}, pal);
-				if (tinted) {
-					layers.back().charset->Blit(0, 0, *tinted, tinted->GetRect(), Opacity::Opaque());
+				BitmapRef processed = ApplyTransformAndColor(*src_bitmap, src_rect, color_mod, false, 0, 0, 0, pal);
+				if (processed) {
+					layers.back().charset->Blit(color_mod.offset_x, color_mod.offset_y, *processed, processed->GetRect(), Opacity::Opaque());
 				}
 			} else {
 				layers.back().charset->Blit(0, 0, *src_bitmap, src_rect, Opacity::Opaque());
@@ -3385,8 +3450,9 @@ void DynRpg::WardrobePlugin::BuildCharacterCharsets() {
 		Rect base_rect = Sprite_Character::GetCharacterRect(ch.GetSpriteName(), ch.GetSpriteIndex(), base_bmp->GetRect());
 		int slot_w = base_rect.width;
 		int slot_h = base_rect.height;
-		int row_h = slot_h / 4;
-		if (slot_w <= 0 || row_h <= 0) {
+		int base_frame_w = slot_w / 3;
+		int base_frame_h = slot_h / 4;
+		if (base_frame_w <= 0 || base_frame_h <= 0) {
 			return;
 		}
 
@@ -3402,7 +3468,7 @@ void DynRpg::WardrobePlugin::BuildCharacterCharsets() {
 			bool base_drawn = false;
 			for (const CharsetAssociator* rule : dir_rules) {
 				if (!base_drawn && rule->drawing_layers[d] >= 0) {
-					dst->Blit(0, d * row_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * row_h, slot_w, row_h), Opacity::Opaque());
+					dst->Blit(0, d * base_frame_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * base_frame_h, slot_w, base_frame_h), Opacity::Opaque());
 					base_drawn = true;
 				}
 				if (!rule->dir_enabled[d]) {
@@ -3412,36 +3478,67 @@ void DynRpg::WardrobePlugin::BuildCharacterCharsets() {
 				BitmapRef layer_bmp = (rule->folder == "Picture")
 					? Cache::Picture(rule->layer_charset, true)
 					: Cache::Charset(rule->layer_charset);
-				if (!layer_bmp) {
+				if (!layer_bmp || !layer_bmp->pixels()) {
 					continue;
 				}
 
 				Rect layer_rect;
-				if (layer_bmp->GetWidth() <= slot_w && layer_bmp->GetHeight() <= slot_h) {
+				if (rule->folder == "Picture" && (layer_bmp->GetWidth() <= slot_w || layer_bmp->GetWidth() == 72)) {
 					layer_rect = layer_bmp->GetRect();
 				} else {
 					layer_rect = Sprite_Character::GetCharacterRect(rule->layer_charset, rule->layer_index, layer_bmp->GetRect());
 				}
 
-				int src_row_h = layer_rect.height / 4;
-				int copy_w = std::min(slot_w, layer_rect.width);
-				int copy_h = std::min(row_h, src_row_h);
-				if (copy_w > 0 && copy_h > 0) {
-					Rect slice(layer_rect.x, layer_rect.y + d * src_row_h, copy_w, copy_h);
-					if (rule->color.IsActive()) {
-						const ActPalette* pal = (rule->color.mode == ColorMod::ActPaletteFile) ? GetOrLoadActPalette(rule->color.act_filename) : nullptr;
-						BitmapRef tinted = ApplyColorMod(*layer_bmp, slice, rule->color, {}, pal);
-						if (tinted) {
-							dst->Blit(0, d * row_h, *tinted, tinted->GetRect(), Opacity::Opaque());
-						}
-					} else {
-						dst->Blit(0, d * row_h, *layer_bmp, slice, Opacity::Opaque());
+				int layer_frame_w = layer_rect.width / 3;
+				int layer_frame_h = layer_rect.height / 4;
+				if (layer_frame_w <= 0 || layer_frame_h <= 0) {
+					continue;
+				}
+
+				bool has_key = false;
+				uint8_t key_r = 0, key_g = 0, key_b = 0;
+				const auto* tl = reinterpret_cast<const uint8_t*>(layer_bmp->pixels());
+				if (tl[3] == 255) {
+					if (tl[2] == 0 && tl[1] == 255 && tl[0] == 0) {
+						has_key = true;
+						key_r = 0;
+						key_g = 255;
+						key_b = 0;
+					} else if (tl[2] == 255 && tl[1] == 0 && tl[0] == 255) {
+						has_key = true;
+						key_r = 255;
+						key_g = 0;
+						key_b = 255;
 					}
+				}
+
+				const ActPalette* pal = (rule->color.mode == ColorMod::ActPaletteFile) ? GetOrLoadActPalette(rule->color.act_filename) : nullptr;
+
+				for (int f = 0; f < 3; ++f) {
+					Rect src_frame(
+						layer_rect.x + f * layer_frame_w,
+						layer_rect.y + d * layer_frame_h,
+						layer_frame_w,
+						layer_frame_h
+					);
+
+					BitmapRef processed;
+					if (rule->color.IsActive() || has_key) {
+						processed = ApplyTransformAndColor(*layer_bmp, src_frame, rule->color, has_key, key_r, key_g, key_b, pal);
+					}
+
+					const Bitmap& blit_source = processed ? *processed : *layer_bmp;
+					Rect blit_rect = processed ? processed->GetRect() : src_frame;
+
+					int dst_x = f * base_frame_w + (base_frame_w - blit_rect.width) / 2 + rule->color.offset_x;
+					int dst_y = d * base_frame_h + (base_frame_h - blit_rect.height) + rule->color.offset_y;
+
+					dst->Blit(dst_x, dst_y, blit_source, blit_rect, Opacity::Opaque());
 				}
 			}
 
 			if (!base_drawn) {
-				dst->Blit(0, d * row_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * row_h, slot_w, row_h), Opacity::Opaque());
+				dst->Blit(0, d * base_frame_h, *base_bmp, Rect(base_rect.x, base_rect.y + d * base_frame_h, slot_w, base_frame_h), Opacity::Opaque());
 			}
 		}
 
@@ -3477,7 +3574,6 @@ void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::
 		return;
 	}
 
-	// FaceSets in FaceSet/ are 48x48 grids (192x192 has 4 columns and 4 rows)
 	Rect base_src(0, 0, 48, 48);
 	if (base_bmp->GetWidth() > 48 || base_bmp->GetHeight() > 48) {
 		base_src.x = (face_index % 4) * 48;
@@ -3504,13 +3600,11 @@ void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::
 		bool needs_scaling = false;
 
 		if (rule.folder == "Picture") {
-			// Pictures are single standalone templates (e.g. 192x192 Face Maker hair/accessories)
 			src_rect = layer_bmp->GetRect();
 			if (layer_bmp->GetWidth() != 48 || layer_bmp->GetHeight() != 48) {
 				needs_scaling = true;
 			}
 		} else {
-			// FaceSets are 48x48 cell grids
 			if (layer_bmp->GetWidth() > 48 || layer_bmp->GetHeight() > 48) {
 				src_rect = Rect((rule.layer_index % 4) * 48, (rule.layer_index / 4) * 48, 48, 48);
 			} else {
@@ -3518,8 +3612,8 @@ void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::
 			}
 		}
 
-		// Detect chroma-key from top-left pixel (BGRA byte order)
-		KeyColor key;
+		bool has_key = false;
+		uint8_t key_r = 0, key_g = 0, key_b = 0;
 		const auto* tl = reinterpret_cast<const uint8_t*>(layer_bmp->pixels());
 		uint8_t tl_b = tl[0];
 		uint8_t tl_g = tl[1];
@@ -3527,37 +3621,44 @@ void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::
 		uint8_t tl_a = tl[3];
 
 		if (tl_a == 255) {
-			if (tl_r == 0 && tl_g == 255 && tl_b == 0) { // Pure Green #00FF00
-				key = { true, 0, 255, 0 };
-			} else if (tl_r == 255 && tl_g == 0 && tl_b == 255) { // Pure Magenta #FF00FF
-				key = { true, 255, 0, 255 };
+			if (tl_r == 0 && tl_g == 255 && tl_b == 0) {
+				has_key = true;
+				key_r = 0;
+				key_g = 255;
+				key_b = 0;
+			} else if (tl_r == 255 && tl_g == 0 && tl_b == 255) {
+				has_key = true;
+				key_r = 255;
+				key_g = 0;
+				key_b = 255;
 			}
 		}
 
 		BitmapRef processed;
-		if (rule.color.IsActive() || key.enabled) {
+		if (rule.color.IsActive() || has_key) {
 			const ActPalette* pal = (rule.color.mode == ColorMod::ActPaletteFile) ? GetOrLoadActPalette(rule.color.act_filename) : nullptr;
-			processed = ApplyColorMod(*layer_bmp, src_rect, rule.color, key, pal);
+			processed = ApplyTransformAndColor(*layer_bmp, src_rect, rule.color, has_key, key_r, key_g, key_b, pal);
 		}
 
 		const Bitmap& blit_source = processed ? *processed : *layer_bmp;
 		Rect blit_rect = processed ? processed->GetRect() : src_rect;
 
-		if (needs_scaling) {
-			target.StretchBlit(Rect(0, 0, 48, 48), blit_source, blit_rect, Opacity::Opaque());
+		int ox = rule.color.offset_x;
+		int oy = rule.color.offset_y;
+
+		if (needs_scaling || rule.color.scale_x != 100 || rule.color.scale_y != 100 || rule.color.angle != 0) {
+			target.StretchBlit(Rect(ox, oy, 48, 48), blit_source, blit_rect, Opacity::Opaque());
 		} else {
-			target.Blit(0, 0, blit_source, blit_rect, Opacity::Opaque());
+			target.Blit(ox, oy, blit_source, blit_rect, Opacity::Opaque());
 		}
 	};
 
-	// 1. Background unflipped layers
 	for (const auto& rule : matched) {
 		if (rule.ignore_flip && rule.drawing_layer < 0) {
 			draw_layer(*final_bmp, rule);
 		}
 	}
 
-	// 2. Base face + Flippable layers
 	bool base_drawn = false;
 	for (const auto& rule : matched) {
 		if (!base_drawn && rule.drawing_layer >= 0) {
@@ -3577,7 +3678,6 @@ void DynRpg::WardrobePlugin::CompositeFace(std::weak_ptr<Bitmap> dst_weak, std::
 	}
 	final_bmp->Blit(0, 0, *flippable_bmp, flippable_bmp->GetRect(), Opacity::Opaque());
 
-	// 3. Foreground unflipped layers (e.g. portrait frames)
 	for (const auto& rule : matched) {
 		if (rule.ignore_flip && rule.drawing_layer >= 0) {
 			draw_layer(*final_bmp, rule);

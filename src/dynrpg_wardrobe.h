@@ -70,6 +70,15 @@ public:
 		int var_g = 0;
 		int var_b = 0;
 		std::string act_filename;
+		int angle = 0;      // 0 - 360 degrees
+		int offset_x = 0;   // Pixel offset X
+		int offset_y = 0;   // Pixel offset Y
+		int scale_x = 100;  // Percentage (100 = 100%)
+		int scale_y = 100;  // Percentage (100 = 100%)
+
+		bool HasTransform() const {
+			return angle != 0 || offset_x != 0 || offset_y != 0 || scale_x != 100 || scale_y != 100;
+		}
 
 		bool IsActive() const {
 			return mode != None || var_r > 0 || var_g > 0 || var_b > 0 || !act_filename.empty();
@@ -282,6 +291,7 @@ private:
 	FileRequestBinding charset_config_request;
 	FileRequestBinding face_config_request;
 	bool config_loaded = false;
+	static BitmapRef ApplyTransformAndColor(const Bitmap& src, const Rect& src_rect, const ColorMod& mod, bool has_key = false, uint8_t key_r = 0, uint8_t key_g = 0, uint8_t key_b = 0, const ActPalette* act = nullptr);
 	bool config_load_pending = false;
 	bool charset_config_loaded = false;
 	bool charset_config_load_pending = false;
